@@ -62,15 +62,39 @@ make -C default validate-uzenet validate-uzenet-uart validate-mouse validate-opt
 python3 tools/test_ui_emulator.py /path/to/cuzebox
 ```
 
-For this release, host checks and the packaged-ROM UI/local-play emulator check
-passed. The paired online test could not establish the emulator's saved Room TLS
-tunnel and did not reach gameplay; online gameplay and physical hardware remain
-unverified.
+Host checks and the packaged-ROM UI/local-play emulator check passed. The exact
+released UZE also passed a full 90-second online emulator match: both consoles
+scored 8–6 and matched all 5,491 confirmed checkpoints, with 289 rollback restores
+and 445 replayed steps across the pair. Independent round-menu Quit votes and a
+separate Start+Select quit test passed, with clean video and AVR register checks.
+The ROM was unchanged during this verification. See the
+[recorded validation](validation/online-20261214.json).
 
-The UI check needs a CUzeBox build with its JSON debug API. The paired network
-harness additionally needs the CUzeBox source tree and a local UzeNet server
-source tree; see [UzeNet development notes](UZENET_DIRECT_PIPE.md). Historical
-measurements in those notes describe the builds named there.
+Run the paired test using the same directly provisioned TLS fixture as Bone
+Shakers, with actual AVR execution, SPI RAM, UART-v4 firmware endpoint, and a
+private TLS/UDP Room:
+
+```sh
+python3 tools/test_online_native.py --emulator-root /path/to/cuzebox-source \
+  --uzenet-root /path/to/uzenet-source --skew --quit-after 350
+python3 tools/test_online_native.py --emulator-root /path/to/cuzebox-source \
+  --uzenet-root /path/to/uzenet-source --skew --quit-after 0
+```
+
+These tests require a host C compiler, OpenSSL development libraries/tools, and
+permission to bind localhost sockets. They use temporary mutual TLS certificates
+and the Room's identity authorization test hook. The fixture supplies an already
+open TLS connection, exercising the game independently of the full emulator's
+saved-ESP-connection startup. The tested CUzeBox source checkout was
+`cuzebox-ex-web-merge-20261208`. Logs and results are saved under
+`build/native-online-*/`. Physical hardware and public-Room gameplay remain
+untested.
+
+The UI check needs a CUzeBox build with its JSON debug API. The older
+`test_rollback_emulator.py` additionally tests the full emulator's saved ESP
+connection, whose startup did not open the TLS tunnel in this environment.
+See [UzeNet development notes](UZENET_DIRECT_PIPE.md) for that harness and earlier
+measurements; historical results describe the builds named there.
 
 Packaging uses Packrom's `dependency=` support to append a build manifest after
 the 512-byte header and 60 KiB program area. The packager verifies the program
