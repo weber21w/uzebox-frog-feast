@@ -41,7 +41,10 @@ def build(emulator, work):
     # (0x1000..0x10ff) wraps to offsets 0..255 in that host array.
     defines = [f'-DFROG_{key}_ADDR={symbols[name]&4095}' for key, name in addresses.items()]
     pcs = {'STEP': 'frog_network_step_done', 'RESTORE': 'FrogRestore',
-           'END': 'UzeNet_EndRound', 'TITLE': 'frog_title_ready'}
+           'END': 'UzeNet_EndRound', 'TITLE': 'frog_title_ready',
+           'BEGIN': 'UzeNet_BeginRound', 'SCORE': 'frog_score_shown',
+           'NAME': 'frog_name_input', 'BOARD': 'HighScoreScreen',
+           'RESUME': 'UzeNet_ResumeRound', 'MENU': 'frog_round_menu'}
     defines += [f'-DFROG_{key}_PC={symbols[name]//2}' for key, name in pcs.items()]
     core = (emulator/'cu_avr.c').read_text()
     old = '#else\n  cu_avr_exec();'
@@ -81,11 +84,12 @@ def main():
     parser.add_argument('--quit-after', type=int, default=700, help='Zero plays the full round')
     parser.add_argument('--skew', action='store_true', help='Pause peer 2 to force prediction/repair')
     parser.add_argument('--output', type=Path)
+    parser.add_argument('--round-flow', choices=('continue', 'quit'), help='Seed a short qualifying round to verify local name entry before rematch voting')
     args = parser.parse_args()
     assert args.quit_after == 0 or args.quit_after >= 100
     rom = ROOT/'default/FRGFEAST.uze'
     verify(rom)
-    output = (args.output or ROOT/'build'/('native-online-'+time.strftime('%Y%m%d-%H%M%S'))).resolve()
+    output = (args.output or ROOT/'build'/('native-online-'+time.strftime('%Y%m%d-%H%M%S')+f'-{time.time_ns()%1000000:06d}')).resolve()
     output.mkdir(parents=True, exist_ok=False)
     digest = hashlib.sha256(rom.read_bytes()).hexdigest()
     with tempfile.TemporaryDirectory(prefix='frog-online-') as folder:
@@ -122,6 +126,7 @@ def main():
                     env = dict(os.environ, FROG_CA=str(ca), FROG_CERT=str(crt),
                                FROG_KEY=str(private), FROG_PORT=str(port),
                                FROG_OUTPUT=str(output),
+                               FROG_ROUND_FLOW=args.round_flow or '',
                                FROG_QUIT_AFTER=str(args.quit_after), FROG_SKEW=str(int(args.skew)))
                     procs.append(subprocess.Popen([str(exe), str(rom), str(i), str(output/f'peer-{i}.checkpoints')],
                                                   stdout=log, stderr=subprocess.STDOUT, env=env, cwd=work))
@@ -144,7 +149,7 @@ def main():
         assert not any(codes), codes
         assert {int(s['slot']) for s in summaries} == {0, 1}
         shared = sorted(snapshots[0].keys() & snapshots[1].keys())
-        assert len(shared) >= (args.quit_after-10 if args.quit_after else 5400), len(shared)
+        assert len(shared) >= (60 if args.round_flow else args.quit_after-10 if args.quit_after else 5400), len(shared)
         for frame in shared:
             assert snapshots[0][frame] == snapshots[1][frame], ('Confirmed desync', frame)
         assert snapshots[0][shared[-1]][-2:] != '00', 'No confirmed terminal state'
@@ -153,9 +158,13 @@ def main():
             assert sum(int(s['replays']) for s in summaries) > 0
         if not args.quit_after:
             assert any(int(n) for s in summaries for n in s['scores'].split(',')), 'No scoring gameplay'
+        if args.round_flow:
+            for s in summaries:
+                assert s['flow']=='5' and s['names']=='1', s
+                assert int(s['rematched']) == (args.round_flow=='continue'), s
         report = dict(passed=True, rom_sha256=digest, package_bytes=rom.stat().st_size,
                       matched_checkpoints=len(shared), last_confirmed_frame=shared[-1],
-                      full_round=not args.quit_after, skew=args.skew, peers=summaries,
+                      full_round=not args.quit_after and not args.round_flow, round_flow=args.round_flow, skew=args.skew, peers=summaries,
                       fixture='Bone Shakers TLS provisioning; actual AVR/UART-v4 endpoint/SPI RAM/Room UDP',
                       identity='Room test authorization hook; temporary mutual TLS certificates',
                       physical_hardware_tested=False, public_server_tested=False)

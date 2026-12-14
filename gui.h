@@ -89,13 +89,14 @@ static inline void UzeNetLobbyDraw(UzeNetPhase phase){
 	rtl_Print(3,SCREEN_TILES_V-9,PSTR("UZENET"));
 
 	if(phase == UZENET_PHASE_WAITING_PLAYER){
-		rtl_Print(3,SCREEN_TILES_V-6,PSTR("WAITING PLAYER"));
+		rtl_Print(3,SCREEN_TILES_V-6,PSTR("WAITING"));
+		rtl_Print(3,SCREEN_TILES_V-4,PSTR("PLAYER"));
 	}else if(phase == UZENET_PHASE_ERROR){
-		rtl_Print(3,SCREEN_TILES_V-7,PSTR("NOT CONNECTED"));
+		rtl_Print(3,SCREEN_TILES_V-7,PSTR("ERROR"));
 		rtl_Print(3,SCREEN_TILES_V-4,PSTR("A RETRY"));
 		rtl_Print(3,SCREEN_TILES_V-2,PSTR("B CANCEL"));
 	}else{
-		rtl_Print(3,SCREEN_TILES_V-6,PSTR("CONNECTING"));
+		rtl_Print(3,SCREEN_TILES_V-7,PSTR("CONNECTING"));
 	}
 	if(phase != UZENET_PHASE_ERROR)
 		rtl_Print(3,SCREEN_TILES_V-2,PSTR("B CANCEL"));
@@ -169,7 +170,7 @@ static inline void UzeNetErrorScreen(){}
 static inline void UzeNetNames(){}
 #endif
 
-inline void TitleScreen(){
+void __attribute__((noinline)) TitleScreen(){
 
 	GameFlags |= GF_IN_GUI;//make sure AI doesn't fill pad state
 	if(!FF_DEMO())
@@ -338,7 +339,7 @@ inline bool ScrollEntry(uint8_t x, uint8_t y, uint8_t *buffer){
 }
 
 
-inline void HighScoreScreen(){
+void __attribute__((noinline)) HighScoreScreen(){
 
 	uint8_t titleBlink = Frogs[0].BlinkTime;
 	GameFlags |= GF_IN_GUI;
@@ -448,9 +449,9 @@ void RamifyAndSortEEProm(uint8_t score0, uint8_t score1){
 			if(ram_tiles[(i*6)+5] > ram_tiles[((i-1)*6)+5]){
 				keep_sorting = true;//we go through the list until it never happens, then it's sorted
 				for(uint8_t j=0;j<6;j++){//now swap the entries
-					ram_tiles[(10*6)+j] = ram_tiles[((i-1)*6)+j];//keep a temporary copy of the old higher position in unused ram
+					uint8_t previous = ram_tiles[((i-1)*6)+j];
 					ram_tiles[((i-1)*6)+j] = ram_tiles[(i*6)+j];//put the higher score up in the list overwriting the old higher position
-					ram_tiles[(i*6)+j] = ram_tiles[(10*6)+j];//use the temporary to put in it's new lower position
+					ram_tiles[(i*6)+j] = previous;
 				}
 			}
 		}
@@ -526,6 +527,7 @@ inline bool HighScoreEntry(){//return;
 
 
 OldJoyVal[0] = OldJoyVal[1] = 255;//I don't think this needs to be here anymore, but I'm too lazy to test if thats always true!
+	__asm__ __volatile__(".global frog_name_input\nfrog_name_input:" ::: "memory");
 	uint8_t flashcounter = 0;
 	while(true){
 		WaitVsync(1);
@@ -614,7 +616,7 @@ if(!OldJoyVal[pad]){
 #define GAMEOVER_FONT_RAM_START 12
 
 //const uint8_t gameover_colors[] PROGMEM = {};
-inline void GameOver(){
+void __attribute__((noinline)) GameOver(){
 	GameFlags |= GF_IN_GUI;
 	if(FF_DEMO())
 		return;
@@ -633,22 +635,16 @@ inline void GameOver(){
 	DDRC = 255;//go fullbright since we were doing a night time effect
 //Frogs[0].Score=2;
 
-	if(Frogs[0].Score > Frogs[1].Score){
-		DrawSpriteFrame(PLAYER1X, PLAYERY, 10);
-		DrawSpriteFrame(PLAYER2X, PLAYERY,35);
-		rtl_Print(ENDSCORE1X-6,SCREEN_TILES_V-1,PSTR("WINNER!"));
-	}else if(Frogs[1].Score > Frogs[0].Score){
-		DrawSpriteFrame(PLAYER1X, PLAYERY, 19);
-		DrawSpriteFrame(PLAYER2X, PLAYERY,42);
-		rtl_Print(ENDSCORE2X,SCREEN_TILES_V-1,PSTR("WINNER!"));
-	}else{
-		DrawSpriteFrame(PLAYER1X, PLAYERY, 19);
-		DrawSpriteFrame(PLAYER2X, PLAYERY, 35);
-		rtl_Print(TIEX,SCREEN_TILES_V-1,PSTR("TIE GAME!"));
-	}
+	bool firstWins=Frogs[0].Score > Frogs[1].Score;
+	bool secondWins=Frogs[1].Score > Frogs[0].Score;
+	DrawSpriteFrame(PLAYER1X,PLAYERY,firstWins?10:19);
+	DrawSpriteFrame(PLAYER2X,PLAYERY,secondWins?42:35);
+	rtl_Print(firstWins?ENDSCORE1X-6:secondWins?ENDSCORE2X:TIEX,
+		SCREEN_TILES_V-1,(firstWins||secondWins)?PSTR("WINNER!"):PSTR("TIE GAME!"));
 
 	DrawNumber(Frogs[0].Score, ENDSCORE1X-(Frogs[0].Score<10)+(Frogs[0].Score>99),SCREEN_TILES_V-9,0);
 	DrawNumber(Frogs[1].Score, ENDSCORE2X,SCREEN_TILES_V-9,0);
+	__asm__ __volatile__(".global frog_score_shown\nfrog_score_shown:" ::: "memory");
 	WaitVsync(256);
 	uint8_t titleBlink = Frogs[0].BlinkTime;
 	bool enteredScore = HighScoreEntry();
@@ -675,7 +671,7 @@ inline void GameOver(){
 #define PAUSEMENUW 10
 #define PAUSEMENUH 8
 //const uint8_t FadeAdjustedBG[] PROGMEM = {0xC0,0xC0,0xC0,0xC0,0xC0,0xC0,0};
-static inline void PauseMenu(){
+static __attribute__((noinline)) void PauseMenu(){
 	GameFlags |= GF_IN_GUI;
 	uint8_t cursorpos = 0;
 	uint8_t escapemenu = 0;

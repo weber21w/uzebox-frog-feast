@@ -21,6 +21,9 @@ def main():
     parser.add_argument('--evidence', type=Path, required=True)
     parser.add_argument('--previous-sha256', required=True)
     parser.add_argument('--build', type=int, required=True)
+    parser.add_argument('--network-build', type=int, help='Legacy START fingerprint, when different from the monotonic catalog revision')
+    parser.add_argument('--version', default='Multiplayer verified 2026-12-14')
+    parser.add_argument('--notes-file', type=Path)
     args = parser.parse_args()
     blob = args.rom.read_bytes()
     digest = hashlib.sha256(blob).hexdigest()
@@ -31,7 +34,8 @@ def main():
         assert report['passed'] and report['rom_sha256'] == digest
         assert report['skew'] and all(int(p['bad_r1']) == int(p['bad_video']) == 0 for p in report['peers'])
     assert evidence['full_round']['full_round'] and evidence['full_round']['matched_checkpoints'] >= 5400
-    assert b'FRGFEAST'+args.build.to_bytes(4, 'little') in blob[512:512+61440]
+    network_build=args.build if args.network_build is None else args.network_build
+    assert b'FRGFEAST'+network_build.to_bytes(4, 'little') in blob[512:512+61440]
     sys.path.insert(0, '/opt/uzenet/uzenet-api')
     from account_store import AccountStore
     from app import UzeNetApplication
@@ -72,9 +76,11 @@ def main():
         'Online play requires custom UzeNet UART v4 ESP firmware, saved Room provisioning, SPI RAM, '
         'and identical ROMs. Physical hardware and public-Room gameplay remain untested.'
     )
+    if args.notes_file:
+        notes=args.notes_file.read_text()
     result = store.update_official_rom(
         actor[0], old['id'], 'FRGFEAST', args.build, old['title'],
-        'Multiplayer verified 2026-12-14', old['description'], notes,
+        args.version, old['description'], notes,
         'FRGFEAST.UZE', target.name, len(blob), digest, 'local-deploy')
     assert result['published'] and result['sha256'] == digest
     assert any(r['sha256'] == args.previous_sha256 for r in store.list_official_rom_releases(old['id']))

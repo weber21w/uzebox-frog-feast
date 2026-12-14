@@ -9,6 +9,8 @@ static uint8_t inject_before,inject_after;
 void un_put(uint8_t b);
 static unsigned tn;
 static unsigned finish_replies, name_replies, cancel_replies;
+static unsigned score_replies;
+static uint8_t finish_error;
 static uint8_t closing,closed;static uint16_t close_at;
 static uint8_t staging,staged[54],staged_n;
 uint8_t frog_replaying;
@@ -51,7 +53,11 @@ int8_t UartSendChar(uint8_t b){
         }else if(endpoint.data[0]==UM_REQUEST){
             uint8_t op=endpoint.data[2];
             if(op==UM_START)closed=closing=0;
-            if(name_replies){
+            if(score_replies){
+                assert(op==UM_BARRIER && endpoint.data[3]==2);
+                uint8_t response[2]={endpoint.data[1],UM_OK};
+                un_send(UM_REPLY,response,2);score_replies++;
+            }else if(name_replies){
                 assert(op==UM_DISPLAY_NAME && endpoint.data[4]==16);
                 uint8_t response[20]={endpoint.data[1],UM_OK,endpoint.data[3],16};
                 if(name_replies==1){response[1]=0;un_send(UM_REPLY,response,2);}
@@ -60,7 +66,11 @@ int8_t UartSendChar(uint8_t b){
             }else if(finish_replies){
                 uint8_t response[13]={endpoint.data[1],UM_OK};
                 if(op==UM_CHECK){assert(finish_replies==1);un_send(UM_REPLY,response,2);}
-                else if(op==UM_CHECK_STATUS){assert(finish_replies==2);response[2]=1;response[11]=3;un_send(UM_REPLY,response,13);}
+                else if(op==UM_CHECK_STATUS){
+                    assert(finish_replies==2);
+                    if(finish_error){response[1]=UM_ERROR;response[2]=finish_error;un_send(UM_REPLY,response,3);}
+                    else{response[2]=1;response[11]=3;un_send(UM_REPLY,response,13);}
+                }
                 else{assert(op==UM_END && finish_replies==3);un_send(UM_REPLY,response,2);}
                 finish_replies++;
             }
@@ -169,6 +179,19 @@ int main(void){
         }
         UzeNet_Stop();
     }
+    start(0);net.frame=20;
+    assert(!UzeNet_ScoreReady());drain();
+    assert(net.phase==NET_SETTLE && net.request[2]==UM_SETTLE);
+    uint8_t score_repair[]={19,1};reply(UM_REPAIR,score_repair,2);
+    assert(net.phase==NET_REPAIR && !UzeNet_ScoreReady());
+    /* A completed replay returns to NEXT and requests a fresh drain. */
+    net.phase=NET_NEXT;assert(!UzeNet_ScoreReady());drain();reply(UM_OK,0,0);
+    assert(UzeNet_ScoreReady());
+    UzeNet_QueueInput(0xffff);assert(Idle() && net.phase==NET_ROOM);
+    tick+=2000;pump();assert(UzeNet_ScoreReady()); /* 34 seconds in name entry */
+    score_replies=1;quota=255;UzeNet_ResumeRound();
+    assert(score_replies==2 && net.phase==NET_NEXT && Idle());
+    score_replies=0;UzeNet_Stop();
     start(0);net.phase=NET_ROOM;name_replies=1;quota=255;
     char name[17];assert(UzeNet_ReadName(1,name)==16);
     assert(!strcmp(name,"ABCDEFGHIJKLMNOP") && name_replies==3 && net.phase==NET_ROOM);
@@ -184,6 +207,11 @@ int main(void){
     UzeNet_Stop();start(0);UzeNet_QueueInput(0);drain();tick+=900;pump();assert(UzeNet_HasError());
     UzeNet_Stop();start(0);net.frame=6;finish_replies=1;quota=255;UzeNet_EndRound();
     assert(finish_replies==4 && net.phase==NET_DONE && !low);
+    for(uint8_t error=3;error<=9;error+=6){
+        finish_replies=0;UzeNet_Stop();start(0);net.frame=6;
+        finish_error=error;finish_replies=1;quota=255;UzeNet_EndRound();
+        assert(finish_replies==3 && net.phase==NET_DONE && !UzeNet_HasError());
+    }
     assert(cancel_replies>4);
     puts("PASS: FrogFeast soft leave/rejoin through BUSY and CLOSE fence, GPIO0 released for fallback reset");
     puts("Rollback UART: PASS (1040 grants, 312 replay steps, suffix/tag wrap, retries, checks, terminal agreement)");

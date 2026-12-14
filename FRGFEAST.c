@@ -129,11 +129,13 @@ static void FrogStage(void){
 }
 static void FrogDraw(void){
     if(FF_UZENET() && game.ended>=6){
-        if(!round_menu){
+        if(!round_menu)return; /* Scores must finish before drawing votes. */
+        if(round_menu==128){
             HideSprites();
             rtl_RamifyFont(0,PSTR("ACDEILNOPQRSTUVWXY"),MENU_FILL_COLOR,0xFF);
             RamifyMenuTiles();DrawMenu(1,6,27,13);
             rtl_Print(10,8,PSTR("ROUND OVER"));
+            __asm__ __volatile__(".global frog_round_menu\nfrog_round_menu:" ::: "memory");
             for(uint8_t i=0;i<2;i++){
                 uint8_t x=4+15*i;
                 rtl_Print(x,12,PSTR("CONTINUE"));rtl_Print(x,14,PSTR("QUIT"));
@@ -141,7 +143,7 @@ static void FrogDraw(void){
             rtl_Print(5,18,PSTR("UP DOWN   A SELECT"));
             DDRC=255;
         }
-        uint8_t state=1|(Frogs[0].AIState<<1)|(Frogs[1].AIState<<2)|
+        uint8_t state=129|(Frogs[0].AIState<<1)|(Frogs[1].AIState<<2)|
             (Frogs[0].Wait<<3)|(Frogs[1].Wait<<5);
         if(state!=round_menu)for(uint8_t i=0;i<2;i++){
             uint8_t x=2+15*i;
@@ -208,6 +210,16 @@ void GameLoop(){
             ClearVsyncFlag();
             uint16_t p0,p1;
             do {
+                if(game.ended==6 && !round_menu && UzeNet_ScoreReady()){
+                    /* High-score screens reuse entity RAM. Keep the settled
+                     * canonical state outside the eight rollback slots. */
+                    SpiRamWriteFrom(0,512,&game,sizeof game);
+                    GameOver();HighScoreScreen();
+                    while(FFInput_Read(0))WaitVsync(1);
+                    SpiRamReadInto(0,512,&game,sizeof game);
+                    UzeNet_ResumeRound();
+                    FrogStage();round_menu=128;
+                }
                 UzeNet_QueueInput(FFInput_Read(0));
                 UzeNet_Update();
                 if(UzeNet_HasError())break;
@@ -694,7 +706,7 @@ inline void UpdateFlies(){
 
 }
 
-inline void ResetLogic(){
+void __attribute__((noinline)) ResetLogic(){
 
 	for(uint8_t i=0;i<2;i++){
 		Frogs[i].Score = 0;
@@ -800,23 +812,16 @@ uint8_t EEPromScore(uint8_t slot, bool direction, uint8_t *dat, uint8_t mag){
 //return;
 	if(EepromReadBlock(ebs->id, ebs) == 0){//it exists
 		if(!direction){//read
-			for(uint8_t i=0;i<6;i++)
-				dat[i] = ebs->data[(slot*6)+i];
+			memcpy(dat,ebs->data+slot*6,6);
 			return slot;
 		}else{//write
-			for(uint8_t i=0;i<5;i++)
-				ebs->data[(slot*6)+i] = dat[i];
+			memcpy(ebs->data+slot*6,dat,5);
 
 			ebs->data[(slot*6)+5] = mag;//score magnitude
 			EepromWriteBlock(ebs);
 		}
 	}else if(!direction){
-		dat[0] = 'E';
-		dat[1] = 'R';
-		dat[2] = 'R';
-		dat[3] = 'O';
-		dat[4] = 'R';
-		dat[5] = 0;
+		memcpy_P(dat,PSTR("ERROR"),6);
 		return 1;
 	}
 	return 0;

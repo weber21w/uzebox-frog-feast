@@ -34,6 +34,8 @@ uint8_t UzeNet_GetLocalSlot(void);
 uint16_t UzeNet_GetSeed(void);
 uint8_t UzeNet_GetError(void);
 void UzeNet_BeginRound(void);
+bool UzeNet_ScoreReady(void);
+void UzeNet_ResumeRound(void);
 uint8_t UzeNet_ReadName(uint8_t seat, char *name);
 void UzeNet_CompleteFrame(void);
 void UzeNet_EndRound(void);

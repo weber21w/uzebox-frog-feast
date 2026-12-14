@@ -28,6 +28,11 @@ static unsigned title_seen, bad_r1, bad_video, last_confirmed;
 static unsigned max_score[2];
 static unsigned min_cycles=~0u,max_cycles,min_rows=~0u,max_rows;
 static FILE *checkpoints;
+static unsigned flow,flow_field,field_now,names,rematched,seeded;
+static const char *round_flow;
+static void stage(unsigned next){
+    if(next!=flow){flow=next;flow_field=field_now;printf("flow=%u field=%u\n",flow,field_now);fflush(stdout);}
+}
 
 void cu_esp_txl(const char *p,auint n){
     if(cu_uzenet_stock_write(p,n))return;
@@ -74,10 +79,21 @@ static boole observe(auint pc){
     if(pc==FROG_TITLE_PC)title_seen=1;
     if(pc==FROG_RESTORE_PC)restores++;
     if(pc==FROG_END_PC)ending=1;
+    if(pc==FROG_BEGIN_PC && round_flow[0] && !seeded){
+        c->sram[(FROG_GAME_ADDR+60)&4095]=1;
+        c->sram[(FROG_GAME_ADDR+17)&4095]=30;
+        c->sram[(FROG_GAME_ADDR+36)&4095]=29;seeded=1;
+    }
+    if(pc==FROG_SCORE_PC)stage(1);
+    if(pc==FROG_NAME_PC){names=1;stage(2);}
+    if(pc==FROG_BOARD_PC)stage(3);
+    if(pc==FROG_RESUME_PC)stage(4);
+    if(pc==FROG_MENU_PC)stage(5);
     if(pc==FROG_STEP_PC){
         if(c->iors[1])bad_r1++;
         if(c->sram[FROG_REPLAY_ADDR]){replay_steps++;return FALSE;}
         live_steps++;
+        if(flow==5 && !c->sram[(FROG_GAME_ADDR+63)&4095])rematched=1;
         unsigned frame=word(FROG_NET_ADDR+62);
         for(unsigned i=0;i<2;i++){
             unsigned score=c->sram[(FROG_GAME_ADDR+i*19+17)&4095];
@@ -112,6 +128,7 @@ int main(int argc,char **argv){
     if(argc!=4)return 2;
     unsigned peer=atoi(argv[2]),quit_after=atoi(getenv("FROG_QUIT_AFTER"));
     unsigned skew=atoi(getenv("FROG_SKEW")),menu_at=0,last_phase=255;
+    round_flow=getenv("FROG_ROUND_FLOW");
     checkpoints=fopen(argv[3],"w");if(!checkpoints)return 2;
     connect_room();if(!load_uze(argv[1]))return 2;
     memset(&headless_esp,0,sizeof headless_esp);
@@ -128,6 +145,7 @@ int main(int argc,char **argv){
     struct timespec deadline;clock_gettime(CLOCK_MONOTONIC,&deadline);
     unsigned title_fields=0;
     for(unsigned field=0;field<15000;field++){
+        field_now=field;
         cu_state_cpu_t *c=cu_avr_get_state();unsigned phase=c->sram[FROG_NET_ADDR+58];
         unsigned frame=word(FROG_NET_ADDR+62),buttons=0;
         if(title_seen && !live_steps && phase==0){
@@ -147,6 +165,21 @@ int main(int argc,char **argv){
                 buttons=frame-menu_at<20?CU_CTR_SNES_M_DOWN:frame-menu_at>=40?CU_CTR_SNES_M_A:0;
             }
         }
+        if(flow && (round_flow[0] || flow<5) && !ending){
+            unsigned elapsed=field-flow_field;buttons=0;
+            if(flow==2){
+                unsigned delay=peer?1100:20;
+                if(elapsed>=delay && elapsed<delay+8)buttons=CU_CTR_SNES_M_DOWN;
+                if(elapsed>=delay+20 && elapsed<delay+28)buttons=CU_CTR_SNES_M_START;
+            }
+            if(flow==5){
+                if(rematched){if(word(FROG_NET_ADDR+62)>350 && !peer)buttons=CU_CTR_SNES_M_START|CU_CTR_SNES_M_SELECT;}
+                else{
+                    if(!strcmp(round_flow,"quit") && elapsed<20)buttons=CU_CTR_SNES_M_DOWN;
+                    if(elapsed>=50+peer*50 && elapsed<58+peer*50)buttons=CU_CTR_SNES_M_A;
+                }
+            }
+        }
         cu_ctr_setsnes(0,buttons);
         unsigned rows;uint32_t cycles;run_frame(&rows,&cycles);cu_uzenet_tick(cu_avr_getcycle());
         phase=c->sram[FROG_NET_ADDR+58];
@@ -164,8 +197,8 @@ int main(int argc,char **argv){
         }
         if(phase==13){fprintf(stderr,"Network fault: %u\n",c->sram[FROG_NET_ADDR+61]);return 5;}
         if(finished){
-            printf("PASS peer=%u slot=%u live=%u replays=%u restores=%u confirmed=%u scores=%u,%u ended=%u bad_r1=%u bad_video=%u cycles=%u..%u rows=%u..%u\n",
-                   peer,c->sram[FROG_NET_ADDR+59],live_steps,replay_steps,restores,checks,max_score[0],max_score[1],c->sram[(FROG_GAME_ADDR+63)&4095],bad_r1,bad_video,min_cycles,max_cycles,min_rows,max_rows);
+            printf("PASS peer=%u slot=%u live=%u replays=%u restores=%u confirmed=%u scores=%u,%u ended=%u bad_r1=%u bad_video=%u cycles=%u..%u rows=%u..%u flow=%u names=%u rematched=%u\n",
+                   peer,c->sram[FROG_NET_ADDR+59],live_steps,replay_steps,restores,checks,max_score[0],max_score[1],c->sram[(FROG_GAME_ADDR+63)&4095],bad_r1,bad_video,min_cycles,max_cycles,min_rows,max_rows,flow,names,rematched);
             fflush(stdout);fclose(checkpoints);
             /* Keep the successful peer's real TLS connection alive until the
              * other AVR has consumed its terminal status/END reply. */

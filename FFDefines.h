@@ -117,11 +117,11 @@ typedef struct{
 
 
 inline void TitleScreen();
-inline void HighScoreScreen();
+void HighScoreScreen();
 inline bool ScrollEntry(uint8_t x, uint8_t y, uint8_t *buffer);
 void CreditScreen();//larger when inlined
 void GameLoop();//much larger when inlined
-inline void GameOver();
+void GameOver();
 inline void CheckFlies();
 inline void UpdateFrogs();
 inline void UpdateFlies();
@@ -131,7 +131,7 @@ void UpdateFrog(uint8_t i, uint8_t x, uint8_t y);
 void UpdateTongue(uint8_t i);
 void CheckWater(uint8_t i);
 void CheckTongue(uint8_t i);
-inline void ResetLogic();
+void ResetLogic();
 void AddFly();
 void KillFly(uint8_t i);
 

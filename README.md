@@ -42,7 +42,7 @@ make -C default -j2
 ```
 
 The result is `default/FRGFEAST.uze`. AVR-GCC **5.4.0** is the tested compiler;
-the default network build uses **61,416 of 61,440 application flash bytes** and
+the default network build uses **61,436 of 61,440 application flash bytes** and
 **3,871 static SRAM bytes**. Larger builds are rejected before packaging.
 LTO is disabled because this compiler produces problematic links with this kernel.
 
@@ -65,13 +65,17 @@ make -C default validate-uzenet validate-uzenet-uart validate-mouse validate-opt
 python3 tools/test_ui_emulator.py /path/to/cuzebox
 ```
 
-Host checks and the packaged-ROM UI/local-play emulator check passed. The exact
-released UZE also passed a full 90-second online emulator match: both consoles
-scored 8–6 and matched all 5,491 confirmed checkpoints, with 289 rollback restores
-and 445 replayed steps across the pair. Independent round-menu Quit votes and a
-separate Start+Select quit test passed, with clean video and AVR register checks.
-The ROM was unchanged during this verification. See the
-[recorded validation](validation/online-20261214.json).
+Host checks, local gameplay/UI, and waiting-lobby artwork checks pass. Network
+rounds now show the normal winner/score screen, local qualifying name entry, and
+the high-score table before Continue/Quit. Both consoles wait for score entry to
+finish, including when one player takes more than 15 seconds. Canonical game
+state is preserved in a separate 64-byte SPI RAM scratch area while these local
+screens use entity storage. The eight rollback slots remain intact.
+
+Paired tests cover a full match plus qualifying score entry followed by Continue
+and Quit, with an 18-second name-entry delay on one console. See
+[postgame validation](validation/postgame-20261214.json). Earlier multiplayer
+measurements remain in [the original validation](validation/online-20261214.json).
 
 Run the paired test using the same directly provisioned TLS fixture as Bone
 Shakers, with actual AVR execution, SPI RAM, UART-v4 firmware endpoint, and a
@@ -82,6 +86,10 @@ python3 tools/test_online_native.py --emulator-root /path/to/cuzebox-source \
   --uzenet-root /path/to/uzenet-source --skew --quit-after 350
 python3 tools/test_online_native.py --emulator-root /path/to/cuzebox-source \
   --uzenet-root /path/to/uzenet-source --skew --quit-after 0
+python3 tools/test_online_native.py --emulator-root /path/to/cuzebox-source \
+  --uzenet-root /path/to/uzenet-source --skew --round-flow continue
+python3 tools/test_online_native.py --emulator-root /path/to/cuzebox-source \
+  --uzenet-root /path/to/uzenet-source --skew --round-flow quit
 ```
 
 These tests require a host C compiler, OpenSSL development libraries/tools, and

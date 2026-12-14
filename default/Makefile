@@ -75,7 +75,7 @@ CFLAGS = $(COMMON) $(LTO_FLAGS)
 CFLAGS += -Wall -gdwarf-2 -std=gnu99 -DF_CPU=28636360UL -Os -fsigned-char -ffunction-sections -fno-toplevel-reorder
 CFLAGS += -fdata-sections -ffreestanding -fomit-frame-pointer -fmerge-all-constants -mcall-prologues
 # Keep AVR-GCC 5.4's loop/dominator transforms from growing this near-full ROM.
-CFLAGS += -fno-move-loop-invariants -fno-tree-dominator-opts
+CFLAGS += -fno-move-loop-invariants -fno-tree-dominator-opts -maccumulate-args
 CFLAGS += -MD -MP -MT $(*F).o -MF dep/$(@F).d 
 CFLAGS += $(KERNEL_OPTIONS)
 

@@ -17,7 +17,7 @@ int16_t UartReadChar(void);
 
 enum { NET_OFF, NET_ENTER, NET_CONNECT, NET_ROOM, NET_BARRIER,
        NET_NEXT, NET_WAIT, NET_RUN, NET_STEP, NET_CHECK, NET_RECHECK,
-       NET_END, NET_DONE, NET_FAILED, NET_FINISH, NET_REPAIR, NET_REPLAY_WAIT, NET_REPLAY_RUN, NET_REPLAY_STEP, NET_STATUS, NET_NAME };
+       NET_END, NET_DONE, NET_FAILED, NET_FINISH, NET_REPAIR, NET_REPLAY_WAIT, NET_REPLAY_RUN, NET_REPLAY_STEP, NET_STATUS, NET_NAME, NET_SETTLE };
 typedef struct {
     UnMinimal serial;
     uint8_t request[12];
@@ -95,7 +95,7 @@ void UzeNet_Stop(void){
 bool UzeNet_CanCancel(void){return true;}
 bool UzeNet_HasError(void){return net.phase==NET_FAILED;}
 bool UzeNet_HasRepair(void){return net.phase==NET_REPAIR || frog_replaying;}
-bool UzeNet_MatchStarted(void){return net.phase==NET_ROOM && Idle();}
+bool __attribute__((noinline)) UzeNet_MatchStarted(void){return net.phase==NET_ROOM && Idle();}
 uint8_t UzeNet_GetLocalSlot(void){return net.slot;}
 uint16_t UzeNet_GetSeed(void){return net.seed;}
 uint8_t UzeNet_GetError(void){return net.error;}
@@ -132,12 +132,12 @@ void UzeNet_Pump(void){
     while((net.phase==NET_ENTER || net.phase==NET_CONNECT ||
            net.phase==NET_WAIT || net.phase==NET_BARRIER ||
            net.phase==NET_CHECK || net.phase==NET_END || net.phase==NET_FINISH ||
-           net.phase==NET_REPLAY_WAIT || net.phase==NET_STATUS || net.phase==NET_NAME) && budget--){
+           net.phase==NET_REPLAY_WAIT || net.phase>=NET_STATUS) && budget--){
         int16_t byte=UartReadChar();if(byte<0)break;
         uint8_t n=um_byte(&net.serial,(uint8_t)byte);if(!n)continue;
         uint8_t *v=net.serial.rx.data;
         if(v[0]!=UM_REPLY)continue;
-        if(net.phase==NET_WAIT && (v[2]&~UM_OOB)==UM_REPAIR && n==5){
+        if((net.phase==NET_WAIT || net.phase==NET_SETTLE) && (v[2]&~UM_OOB)==UM_REPAIR && n==5){
             uint8_t distance=(uint8_t)(net.frame-v[3]);
             if(!distance || distance>4 || distance!=v[4]){UzeNet_ForceError();break;}
             net.count=distance;net.phase=NET_REPAIR;continue;
@@ -149,7 +149,7 @@ void UzeNet_Pump(void){
             }
             /* The other console can finish END before our END reply. */
             if((net.phase==NET_END || net.phase==NET_STATUS) && n==4 &&
-               (v[2] & (uint8_t)~UM_OOB)==UM_ERROR && v[3]==9){
+               (v[2] & (uint8_t)~UM_OOB)==UM_ERROR && (v[3]==9 || v[3]==3)){
                 net.phase=NET_DONE;continue;
             }
             net.error=n==4?v[3]:1;UzeNet_ForceError();break;
@@ -163,7 +163,8 @@ void UzeNet_Pump(void){
             net.phase=NET_ROOM;
         }else if(net.phase==NET_NAME && n>=5 && v[3]==net.request[3] && v[4]<=16 && n==5+v[4]){
             net.count=v[4];net.phase=NET_ROOM;
-        }else if(net.phase==NET_WAIT && n==7)net.phase=NET_RUN;
+        }else if(net.phase==NET_SETTLE && n==3)net.phase=NET_ROOM;
+        else if(net.phase==NET_WAIT && n==7)net.phase=NET_RUN;
         else if(net.phase==NET_REPLAY_WAIT && net.count && n==5+4*net.count &&
                 v[3]==(uint8_t)(net.frame-net.count) && v[4]==net.count)net.phase=NET_REPLAY_RUN;
         else if(net.phase==NET_REPLAY_WAIT && n==3 && !net.count){
@@ -193,7 +194,7 @@ void UzeNet_Pump(void){
     else um_flow(&net.serial,UartUnreadCount()?0:31);
     /* Matchmaking may wait indefinitely; a stalled live game may not. */
     if((net.phase==NET_WAIT || net.phase==NET_CHECK || net.phase==NET_RECHECK ||
-        net.phase==NET_BARRIER || net.phase==NET_END || net.phase==NET_REPLAY_WAIT || net.phase==NET_STATUS || net.phase==NET_NAME) &&
+        net.phase==NET_BARRIER || net.phase==NET_END || net.phase==NET_REPLAY_WAIT || net.phase>=NET_STATUS) &&
        (uint16_t)(now-net.since)>=15000u)UzeNet_ForceError();
 }
 void UzeNet_Update(void){UzeNet_Pump();}
@@ -216,9 +217,25 @@ uint8_t UzeNet_ReadName(uint8_t seat,char *name){
     name[n]=0;return n;
 }
 void UzeNet_BeginRound(void){
-    if(net.phase!=NET_ROOM || !Idle()){UzeNet_ForceError();return;}
+    if(!UzeNet_MatchStarted()){UzeNet_ForceError();return;}
     net.frame=0;frog_replaying=0;FrogSave(0);
     net.request[2]=UM_BARRIER;net.request[3]=1;Request(NET_BARRIER,1);
+}
+/* Drain predictions before borrowing game storage for local score/name entry.
+ * A SETTLE repair follows the ordinary replay path, then retries this gate.
+ * NET_ROOM parks QueueInput while presentation runs independently on each AVR. */
+bool UzeNet_ScoreReady(void){
+    if(net.phase==NET_NEXT && Idle()){
+        net.request[2]=UM_SETTLE;Request(NET_SETTLE,0);
+    }
+    return UzeNet_MatchStarted();
+}
+void UzeNet_ResumeRound(void){
+    net.request[2]=UM_BARRIER;net.request[3]=2;Request(NET_BARRIER,1);
+    while((net.phase!=NET_NEXT || !Idle()) && !UzeNet_HasError()){
+        /* Name entry has no time limit; keep the ready peer waiting too. */
+        net.since=Now();UzeNet_Pump();
+    }
 }
 void UzeNet_QueueInput(uint16_t input){
     if(net.phase==NET_NEXT && Idle()){
@@ -254,6 +271,9 @@ static void Check(uint16_t frame){
     memcpy(net.request+3,&index,4);memcpy(net.request+7,&hash,4);
     Request(NET_CHECK,8);
 }
+static __attribute__((noinline)) void WaitIdle(void){
+    while((!Idle() || net.phase==NET_RECHECK) && !UzeNet_HasError())UzeNet_Pump();
+}
 void UzeNet_CompleteFrame(void){
     if(net.phase==NET_REPLAY_STEP){
         FrogSave(net.frame- --net.count);
@@ -269,14 +289,14 @@ void UzeNet_CompleteFrame(void){
 }
 void UzeNet_EndRound(void){
     uint16_t start=Now();
-    while((!Idle() || net.phase==NET_RECHECK) && !UzeNet_HasError())UzeNet_Pump();
+    WaitIdle();
     if(UzeNet_HasError())return;
     /* Game logic freezes on the terminal frame, then simulates five more
      * grants to move it outside the prediction window. Both peers submit
      * that same confirmed checkpoint and wait for both hashes before END.
      * A barrier cannot be used here: newer frozen grants may be predicted. */
     Check(net.frame-6);
-    while((!Idle() || net.phase==NET_RECHECK) && !UzeNet_HasError())UzeNet_Pump();
+    WaitIdle();
     if(UzeNet_HasError())return;
     net.phase=NET_FINISH;
     /* Retain STATUS through an in-flight retry even if its reply arrived. */
