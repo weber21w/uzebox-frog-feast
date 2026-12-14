@@ -7,6 +7,9 @@ Play against the computer, a second local player, or a friend over UzeNet.
 **[Download the latest FRGFEAST.uze](https://github.com/weber21w/uzebox-frog-feast/releases/latest/download/FRGFEAST.uze)**
 · **[Latest release and notes](https://github.com/weber21w/uzebox-frog-feast/releases/latest)**
 
+The same multiplayer-verified UZE is available from
+**[uzenet.us](https://uzenet.us/api/roms/19/download)** and through the UzeNet ROM catalog.
+
 ## Play
 
 Copy only `FRGFEAST.uze` to your Uzebox SD card, or open it in a compatible
