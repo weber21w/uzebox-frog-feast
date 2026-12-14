@@ -31,19 +31,18 @@
 #define STOMPSCORE	1
 #define	GAMETIME	(uint16_t)(1L*(60L*60L))+(30L*(60L))//1:30 @ 60FPS
 #define	ENDDELAY	(uint16_t)(10L * 60L)
-#define NUMCOLORSHADES sizeof(CustomFadeTable)-1
-#define COLORTIMELENGTH (GAMETIME/NUMCOLORSHADES)//-30
-
 #define MAXPLAYERS 2
+
+#if RAM_TILES_COUNT < 37
+#error FrogFeast requires at least 37 RAM tiles (high-score background plus 36 glyph tiles).
+#endif
 
 typedef struct{
 	uint8_t	x;//add about 300 bytes with all the int16...
 	uint8_t	y;
-	int16_t xFrac,yFrac;
+	uint8_t xFrac,yFrac;
 	int16_t	xVel,yVel;
-	uint8_t JumpCeiling;//the original y-point we jumped from to determine max jump height(support wall jumps better)
 	uint8_t InvincibleTimer;
-	uint8_t	AirTime;
 	uint8_t	TongueTime;
 	uint8_t BlinkTime;
 	uint8_t Wait;
@@ -59,10 +58,19 @@ typedef struct{
 typedef struct{
 	uint8_t	x;
 	uint8_t	y;
-//	uint8_t	FlyTime;
-	uint16_t RebirthTimer;
-	uint8_t State;
+	/*
+	 * RebirthTimer also encodes the two live facing states.  Normal respawn
+	 * delays are 1..159, so 160 and 255 are otherwise unreachable.
+	 */
+	uint8_t RebirthTimer;
 }Fly;
+
+#define FLY_ALIVE_LEFT   0U
+#define FLY_ALIVE_RIGHT  160U
+#define FLY_INACTIVE     255U
+#define FF_FLY_ACTIVE(i) (Flies[(i)].RebirthTimer != FLY_INACTIVE)
+#define FF_FLY_ALIVE(i)  (Flies[(i)].RebirthTimer == FLY_ALIVE_LEFT || Flies[(i)].RebirthTimer == FLY_ALIVE_RIGHT)
+#define FF_FLY_FACING(i) (Flies[(i)].RebirthTimer == FLY_ALIVE_RIGHT)
 
 
 //AI states
@@ -90,7 +98,7 @@ typedef struct{
 #define STOMPING	1024L
 #define INWATER		2048L
 #define JUMPQUIT	4096L
-//#define DELAYEDSTUN 8192L//
+#define LOW_JUMP_CEILING 8192L//wall/double jumps use the lower 6px ceiling
 #define DOUBLEJUMPED	16384L
 //#define DODGE			32768L
 
@@ -147,15 +155,40 @@ void ShowTitle();
 
 
 
-uint16_t prng_state;
+/* One byte-exact SPI checkpoint; presentation and transport are excluded. */
+typedef struct {
+    Frog frogs[MAXPLAYERS];
+    Fly flies[MAXFLIES];
+    uint16_t oldjoy[MAXPLAYERS], joy[MAXPLAYERS], rng;
+    uint8_t seconds, time, flags, ended;
+} FrogState;
+FrogState game;
+typedef char frog_snapshot_size[(sizeof(FrogState)==64)?1:-1];
+#define Frogs game.frogs
+#define Flies game.flies
+#define OldJoyVal game.oldjoy
+#define JoyVal game.joy
+#define TimeSeconds game.seconds
+#define TimeState game.time
+#define GameFlags game.flags
+#if WITH_UZENET
+uint8_t frog_replaying;
+#else
+#define frog_replaying 0
+#endif
+#define prng_state game.rng
+
 inline void seedprng(uint16_t seed){
 	prng_state = seed;
 }
 
 uint16_t prng(){
-	uint16_t bit  = (uint16_t)(((prng_state >> 0) ^ (prng_state >> 2) ^ (prng_state >> 3) ^ (prng_state >> 5) ) & 1);
-	prng_state =  (uint16_t)((prng_state >> 1) | (bit << 15));
-	return prng_state;
+	uint16_t state = prng_state;
+	uint8_t taps = (uint8_t)state;
+	uint8_t bit = (uint8_t)((taps ^ (taps >> 2) ^ (taps >> 3) ^ (taps >> 5)) & 1);
+	state = (uint16_t)((state >> 1) | ((uint16_t)bit << 15));
+	prng_state = state;
+	return state;
 }
 
 
@@ -175,7 +208,7 @@ uint16_t prng(){
 #define	SWIMSPRITE		28
 #define	FACESPRITE		32
 #define	JUMPSPRITE		4
-#define	FLYSPRITE		41//24
+#define	FLYSPRITE		SPRITE_TILE_FLY
 
 // Sound defines
 #define	SFX_FROG		0
@@ -191,11 +224,11 @@ uint16_t prng(){
 
 
 // Score defines
-#define	SCOREY			SCREEN_TILES_V-1
+#define	SCOREY			24
 #define	SCORE1X			2
 #define	SCORE2X			28
-#define	TIMEX			13
-#define	TIMEY			SCREEN_TILES_V-1
+#define	TIMEX			14
+#define	TIMEY			24
 #define	STARTX			7		
 #define	STARTY			20
 #define	STARTSPRY		169
@@ -210,27 +243,42 @@ uint16_t prng(){
 
 // Animation frames
 #define TFSPR 64
-const uint16_t TongueFrames[LICKLENGTH] PROGMEM	={
+const uint8_t TongueFrames[LICKLENGTH] PROGMEM	={
 //WAS 0,1,2,3,3,2,1,0,
 TFSPR+1,TFSPR+2,TFSPR+2,TFSPR+3,TFSPR+3,TFSPR+3,TFSPR+3,TFSPR+3,TFSPR+2,TFSPR+2,TFSPR+2,TFSPR+1,TFSPR+1,TFSPR+1,TFSPR+1,TFSPR+0,
 };
 
-Frog		Frogs[MAXPLAYERS];
-Fly			Flies[MAXFLIES];
-uint16_t	OldJoyVal[MAXPLAYERS];
-uint16_t	JoyVal[MAXPLAYERS];
-uint16_t	Time;
-uint16_t	ColorTime;
-uint8_t		ColorIndex;
-uint8_t		FlySide;
-uint8_t		Players;
-uint16_t	LastAction;
-uint8_t		Demo;
-uint8_t		FlyCount;
-bool Cheats[MAXPLAYERS];
-bool InGui;
-bool MusicOn;
-bool SoundsOn;
+#define FF_TIME_SUB()       (TimeState & 0x3FU)
+#define FF_MODE_BITS()      (TimeState & 0xC0U)
+#define FF_MODE_LOCAL       0x00U
+#define FF_MODE_DEMO        0x40U
+#define FF_MODE_DEMO_ABORT  0x80U
+#define FF_MODE_UZENET      0xC0U
+#define FF_DEMO()           (FF_MODE_BITS() == FF_MODE_DEMO || FF_MODE_BITS() == FF_MODE_DEMO_ABORT)
+#define FF_DEMO_ABORT()     (FF_MODE_BITS() == FF_MODE_DEMO_ABORT)
+#define FF_UZENET()         (FF_MODE_BITS() == FF_MODE_UZENET)
+#define FF_SET_TIME_SUB(v)  (TimeState = (uint8_t)(FF_MODE_BITS() | ((v) & 0x3FU)))
+#define FF_DEMO_CLEAR()     (TimeState &= 0x3FU)
+#define FF_DEMO_START()     (TimeState = (uint8_t)((TimeState & 0x3FU) | FF_MODE_DEMO))
+#define FF_DEMO_STOP()      (TimeState = (uint8_t)((TimeState & 0x3FU) | FF_MODE_DEMO_ABORT))
+#define FF_UZENET_START()   (TimeState = (uint8_t)((TimeState & 0x3FU) | FF_MODE_UZENET))
+/* Pack the four game-wide booleans plus both cheat bits into one byte. */
+#define GF_CHEAT0    0x01U
+#define GF_CHEAT1    0x02U
+#define GF_IN_GUI    0x04U
+#define GF_MUSIC_ON  0x08U
+#define GF_SOUNDS_ON 0x10U
+#define GF_FLY_SIDE  0x20U
+#define GF_TWO_PLAYER 0x40U
+#define GF_FLY4      0x80U
+
+#define FF_CHEAT(i) (((GameFlags >> (i)) & 1U) != 0U)
+#define FF_IN_GUI() ((GameFlags & GF_IN_GUI) != 0U)
+#define FF_MUSIC_ON() ((GameFlags & GF_MUSIC_ON) != 0U)
+#define FF_SOUNDS_ON() ((GameFlags & GF_SOUNDS_ON) != 0U)
+#define FF_FLY_SIDE() ((GameFlags & GF_FLY_SIDE) != 0U)
+#define FF_TWO_PLAYER() ((GameFlags & GF_TWO_PLAYER) != 0U)
+#define FF_FLY_COUNT() ((uint8_t)(3U + ((GameFlags >> 7) & 1U)))
 uint8_t spritecount;
 
 #define GRAVITYPERTICK 		56L
@@ -245,8 +293,8 @@ uint8_t spritecount;
 #define STEERACCELERATION 16L
 #define STEERMAXACCELERATION 384L
 #define JUMPINITIALXMOMENTUM	256L
-const uint8_t HopWave[HOPLENGTH+1] PROGMEM ={0,2,3,5,6,6,5,3,2};
-const uint8_t TongueLength[LICKLENGTH+1]	PROGMEM ={0,3,5,7,9,9,7,5,3};
+const uint8_t HopWave[HOPLENGTH] PROGMEM ={0,2,3,5,6,6,5,3};
+const uint8_t TongueLength[LICKLENGTH/2]	PROGMEM ={0,3,5,7,9,9,7,5};
 
 const uint8_t CustomFadeTable[] PROGMEM = {
     0b11111111,//255
@@ -265,9 +313,9 @@ const uint8_t CustomFadeTable[] PROGMEM = {
    	0b01000000,//64
 };
 
-const int8_t titlecharmap[] PROGMEM 	= "!12PLAYERSOIGNMCHDTBUQZXVWF:K*";
-const int8_t highscorecharmap[] PROGMEM = "1234567890ABCDEFGHIJKLMNOPQRSTUVWXYZ ";
-const int8_t gameovercharmap[] PROGMEM	= "1!WINERTGAMCOD";
+const int8_t titlecharmap[] PROGMEM 	= "12PLAYERSOIGNMCHDTBUQZXVW:";
+const int8_t highscorecharmap[] PROGMEM = "1234567890ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+const int8_t gameovercharmap[] PROGMEM	= "!WINERTGAM";
 const int8_t introcharmap[] PROGMEM = "UZEBOX";
 const int8_t pausecharmap[] PROGMEM = "RESUMICONFXQT";
 const uint16_t KonamiCode[] PROGMEM = {BTN_UP,BTN_UP,BTN_DOWN,BTN_DOWN,BTN_LEFT,BTN_RIGHT,BTN_LEFT,BTN_RIGHT,BTN_B,BTN_A};
@@ -288,12 +336,12 @@ const uint8_t EEPROMdefault[] PROGMEM = {
 //inline int16_t	absi16	(int16_t val)	{return (val < 0)?(-val):(val);}
 	
 void FFTriggerFx(uint8_t patch){
-	if(SoundsOn)
+	if(FF_SOUNDS_ON() && !frog_replaying)
 		TriggerFx(patch,255,1);
 }
 
 void FFTriggerPCM(uint8_t patch, uint8_t freq, uint8_t vol){
-	if(SoundsOn)
+	if(FF_SOUNDS_ON() && !frog_replaying)
 		TriggerNote(4,patch,freq,vol);
 
 
@@ -302,7 +350,7 @@ void FFTriggerPCM(uint8_t patch, uint8_t freq, uint8_t vol){
 
 //inline void db(){TriggerFx(4,255,true);}
 
-uint8_t scorename[6*2]={'A','A','A','A','A',0,'A','A','A','A','A',0,};
+uint8_t scorename[5*2]={'A','A','A','A','A','A','A','A','A','A'};
 //FATFS fs;
 
 

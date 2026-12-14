@@ -1,95 +1,178 @@
-#define MENUSTART 199
-inline void DrawMenu(uint8_t x, uint8_t y, uint8_t w, uint8_t h){
-   SetTile(x+0,y+0,MENUSTART+0);//draw the corners
-   SetTile(x+w,y+0,MENUSTART+1);
-   SetTile(x+0,y+h,MENUSTART+2);
-   SetTile(x+w,y+h,MENUSTART+3);
-
-   for(u8 i=x+1;i<x+w;i++){SetTile(i,y,MENUSTART+8);SetTile(i,y+h,MENUSTART+9);}//draw top and bottom
-   for(u8 i=y+1;i<y+h;i++){SetTile(x,i,MENUSTART+6);SetTile(x+w,i,MENUSTART+7);}
-
-   for(u8 i=y+1;i<y+h;i++)
-   for(u8 j=x+1;j<x+w;j++)
-      SetTile(j,i,MENUSTART+5);
-   
+static inline void MenuSetTile(uint8_t x, uint8_t y, uint8_t tile){
+	vram[(uint16_t)y*VRAM_TILES_H+x] = PAUSE_MENU_RAM_START + tile;
 }
 
+static void RamifyMenuTiles(){
+	uint16_t base = (uint16_t)PAUSE_MENU_RAM_START << 6;
 
-inline void Intro(){//return;
+	/* Raw seeds are menu tiles 0, 2 and 4. */
+	for(uint8_t seed=0; seed<3; seed++){
+		uint16_t src = (uint16_t)seed << 6;
+		uint16_t dst = base + ((uint16_t)(seed << 1) << 6);
+		for(uint8_t p=0; p<64; p++)
+			ram_tiles[dst+p] = pgm_read_byte(&MenuCoreTilesOpt[src+p]);
+	}
 
-//	WaitVsync(1);
-	//print ram tiles UZEBOX
-	for(uint16_t i=0;i<VRAM_SIZE;i++)
-		vram[i] = 96+RAM_TILES_COUNT;//full white tile that is in TitleTiles[]
-	rtl_RamifyFontEx(RAM_TILES_COUNT-7,introcharmap,charlist,compfont,0xFF,0x00);
-	rtl_Print(12,12,PSTR("UZEBOX"));
+	/* Tiles 1 and 3 are mirrored 0 and 2. */
+	for(uint8_t tile=0; tile<=2; tile+=2){
+		uint16_t src = base + ((uint16_t)tile << 6);
+		uint16_t dst = src + 64;
+		for(uint8_t row=0; row<8; row++)
+			for(uint8_t col=0; col<8; col++)
+				ram_tiles[dst+(row<<3)+col] = ram_tiles[src+(row<<3)+(7-col)];
+	}
+	/* Tile 3 has three intentional asymmetric outline pixels. */
+	ram_tiles[base+(3*64)+(6*8)+7] = 0x20;
+	ram_tiles[base+(3*64)+(7*8)+6] = 0x10;
+	ram_tiles[base+(3*64)+(7*8)+7] = 0x20;
 
-	DrawSpriteFrame(13*8,(10*8)+2,3);
-	Flies[0].x = (SCREEN_TILES_H*TILE_WIDTH)-8;
-	Flies[0].y = 0;
-	FadeIn(3,true);
-/*
-uint8_t frame = 42;//frame test
-while(true){
-	WaitVsync(1);
+	/* Tile 5 is solid; tiles 6/7 are repeated mirrored edge rows. */
+	for(uint8_t p=0; p<64; p++)
+		ram_tiles[base+(5*64)+p] = MENU_FILL_COLOR;
+	for(uint8_t row=0; row<8; row++){
+		for(uint8_t col=0; col<8; col++){
+			uint8_t v = pgm_read_byte(&MenuEdgeRowOpt[col]);
+			ram_tiles[base+(6*64)+(row<<3)+col] = v;
+			ram_tiles[base+(7*64)+(row<<3)+(7-col)] = v;
+		}
+	}
+
+	/* Tiles 8/9 consist solely of solid-color scanlines. */
+	for(uint8_t tile=0; tile<2; tile++){
+		for(uint8_t row=0; row<8; row++){
+			uint8_t v = pgm_read_byte(&MenuHorizontalRowsOpt[(tile<<3)+row]);
+			for(uint8_t col=0; col<8; col++)
+				ram_tiles[base+((uint16_t)(8+tile)<<6)+(row<<3)+col] = v;
+		}
+	}
+}
+
+/* The same border tiles frame both pause and online round choices. */
+static void DrawMenu(uint8_t x, uint8_t y, uint8_t w, uint8_t h){
+    uint8_t *row = vram + (uint16_t)y*VRAM_TILES_H+x;
+    for(uint8_t j=0;j<=h;j++,row+=VRAM_TILES_H){
+        uint8_t left=6, middle=5, right=7;
+        if(!j){left=0;middle=8;right=1;}
+        else if(j==h){left=2;middle=9;right=3;}
+        row[0]=PAUSE_MENU_RAM_START+left;
+        for(uint8_t i=1;i<w;i++)row[i]=PAUSE_MENU_RAM_START+middle;
+        row[w]=PAUSE_MENU_RAM_START+right;
+    }
+}
+
+/* One intro tick per field: fades never spin waiting for the kernel.
+ * The caller keeps input and UART service running between ticks. */
+extern bool volatile fadeActive;
+static bool Intro(void){
+    static uint8_t phase, hold;
+    if(!phase){
+        CreditScreen();
+        FadeIn(3,false);
+        phase=1;
+    }else if(phase==1){
+        if(!fadeActive){hold=120;phase=2;}
+    }else if(phase==2){
+        if(--hold==0 || (JoyVal[0] & ~OldJoyVal[0]) || (JoyVal[1] & ~OldJoyVal[1])){
+            FadeOut(3,false);phase=3;
+        }
+    }else if(!fadeActive)return true;
+    return false;
+}
+
+/* Mode 3 can consume RAM tiles 0..8 while compositing the unaligned 16x16 title frog. */
+#define TITLE_FONT_RAM_START 9
+
+#if WITH_UZENET
+static inline void UzeNetLobbyDraw(UzeNetPhase phase){
+	SetTileTable(TitleTilesOpt);
+	DrawMapRLE(0,0,TitleMapRle);
+	rtl_Print(3,SCREEN_TILES_V-9,PSTR("UZENET"));
+
+	if(phase == UZENET_PHASE_WAITING_PLAYER){
+		rtl_Print(3,SCREEN_TILES_V-6,PSTR("WAITING PLAYER"));
+	}else if(phase == UZENET_PHASE_ERROR){
+		rtl_Print(3,SCREEN_TILES_V-7,PSTR("NOT CONNECTED"));
+		rtl_Print(3,SCREEN_TILES_V-4,PSTR("A RETRY"));
+		rtl_Print(3,SCREEN_TILES_V-2,PSTR("B CANCEL"));
+	}else{
+		rtl_Print(3,SCREEN_TILES_V-6,PSTR("CONNECTING"));
+	}
+	if(phase != UZENET_PHASE_ERROR)
+		rtl_Print(3,SCREEN_TILES_V-2,PSTR("B CANCEL"));
+}
+
+static inline bool UzeNetLobby(){
+	UzeNetPhase lastPhase = UZENET_PHASE_OFF;
+	HideSprites(); /* Frog storage is borrowed by START until the lobby exits. */
+	UzeNet_Start((uint8_t *)Frogs);
+
+	while(1){
+		UzeNetPhase phase = UzeNet_GetPhase();
+		if(phase != lastPhase){
+			UzeNetLobbyDraw(phase);
+			lastPhase = phase;
+		}
+
+		WaitVsync(1); /* normal GUI pad update still runs in VsyncRoutine */
+		UzeNet_Update();
+		if(UzeNet_MatchStarted())
+			return true;
+
+		if(UzeNet_CanCancel() && (JoyVal[0] & BTN_B) && !(OldJoyVal[0] & BTN_B)){
+			UzeNet_Stop();
+			return false;
+		}
+		if(UzeNet_CanCancel() && UzeNet_HasError() &&
+		   (JoyVal[0] & BTN_A) && !(OldJoyVal[0] & BTN_A)){
+			UzeNet_Stop();
+			UzeNet_Start((uint8_t *)Frogs);
+			lastPhase = UZENET_PHASE_OFF;
+		}
+	}
+}
+
+static void UzeNetNames(void){
+    HideSprites();
+    rtl_RamifyFont(0,highscorecharmap,0xD0,0xFF);
+    DrawMapRLE(0,0,TitleMapRle);
+    for(uint8_t seat=0;seat<2;seat++){
+        rtl_Print(3,14+seat*4,seat?PSTR("PLAYER 2"):PSTR("PLAYER 1"));
+        char *name=(char *)Frogs;
+        if(UzeNet_ReadName(seat,name))rtl_PrintRam(3,16+seat*4,name);
+    }
+    for(uint8_t i=0;i<120 && !UzeNet_HasError();i++){UzeNet_Pump();WaitVsync(1);}
+}
+
+static inline void UzeNetErrorScreen(){
+	GameFlags |= GF_IN_GUI;
 	HideSprites();
-	if(JoyVal[0] &BTN_LEFT && !(OldJoyVal[0]&BTN_LEFT))
-		frame--;
-	if(JoyVal[0] &BTN_RIGHT && !(OldJoyVal[0]&BTN_RIGHT))
-		frame++;
-		DrawSpriteFrame(13*8,(6*8)+2,frame);
-
-}
-*/
-	
-	while(Flies[0].x){
-		uint8_t rnd = prng();
-		sprites[4].x = Flies[0].x;
-		sprites[4].tileIndex = FLYSPRITE+((Flies[0].x&2)>>1);
-		sprites[4].y = Flies[0].y+((sprites[4].tileIndex!=FLYSPRITE)*3);
+	FadeOut(2,true);
+	rtl_RamifyFont(TITLE_FONT_RAM_START,titlecharmap,0xD0,0xFF);
+	SetTileTable(TitleTilesOpt);
+	DrawMapRLE(0,0,TitleMapRle);
+	rtl_Print(3,SCREEN_TILES_V-7,PSTR("UZENET"));
+	rtl_Print(3,SCREEN_TILES_V-5,UzeNet_GetError()==6?PSTR("DESYNC"):
+		UzeNet_GetError()==9?PSTR("PLAYER LEFT"):PSTR("CONNECTION LOST"));
+	rtl_Print(3,SCREEN_TILES_V-2,PSTR("PRESS START"));
+	FadeIn(2,false);
+	OldJoyVal[0] = JoyVal[0];
+	while(1){
 		WaitVsync(1);
-		Flies[0].x-=1;
-		if(Flies[0].x > 17*8 || Flies[0].x < 7*8){
-			if(Flies[0].y < 3)
-				Flies[0].y++;
-			else if((rnd&3) == 1)
-				Flies[0].y -= 1;
-			else if((rnd&3)==2)
-				Flies[0].y += 1;
-		}else if(Flies[0].x < (14*8)+2){//run away from frog
-			spritecount = 0;
-			DrawSpriteFrame(13*8,(10*8)+2,0);
-			if(Flies[0].y > 24)
-				Flies[0].y-=2;
-			Flies[0].x--;//extra speed
-		}else if(Flies[0].y < 10*8)//tease frog
-			Flies[0].y+=4;
+		UzeNet_Pump(); /* finish any short command that was in flight */
+		if((JoyVal[0] & (BTN_START|BTN_B)) &&
+		   !(OldJoyVal[0] & (BTN_START|BTN_B)))
+			break;
 	}
-	sprites[4].x = SCREEN_TILES_H*TILE_WIDTH;
-	FadeOut(2,false);
-	FFTriggerPCM(SFX_FROG,23,255);
-
-	uint8_t fx = 13*8;
-	uint8_t fy = 10*8;
-	while(fx < SCREEN_TILES_H*TILE_WIDTH){
-		spritecount = 0;
-		DrawSpriteFrame(fx,fy,1);
-		fx-=4;
-		fy-=2;
-
-		WaitVsync(1);
-	}
-	WaitVsync(20);
-	FFTriggerFx(SFX_GRAB1);
-	WaitVsync(60);
-
 }
-
+#else
+static inline void UzeNetErrorScreen(){}
+static inline void UzeNetNames(){}
+#endif
 
 inline void TitleScreen(){
 
-	InGui = true;//make sure AI doesn't fill pad state
-	if(!Demo)
+	GameFlags |= GF_IN_GUI;//make sure AI doesn't fill pad state
+	if(!FF_DEMO())
 		StartSong(TitleSong);
 
 	uint8_t cursorpos;
@@ -97,28 +180,39 @@ inline void TitleScreen(){
 	uint8_t codepos[2]={0,0};
 	Frogs[0].y = ((SCREEN_TILES_V-12)*8);
 TITLETOP:
-	rtl_RamifyFontEx(8,titlecharmap,charlist,compfont,0xD0,0xFF);
+	rtl_RamifyFont(TITLE_FONT_RAM_START,titlecharmap,0xD0,0xFF);
 
 	OldJoyVal[0] = OldJoyVal[1] = JoyVal[0] = JoyVal[1] = (uint16_t)(BTN_UP|BTN_DOWN|BTN_A|BTN_B|BTN_START|BTN_SELECT);//don't auto trigger something after skipping a demo
-	while(1){//break out to credits
+	while(1){//title and lobby return loop
 
 		DDRC = 0;
-	//	Players = 1;
+	//	GameFlags &= (uint8_t)~GF_TWO_PLAYER;
 		cursorpos = 0;
 		idleticks = 0;
-		Demo = 0;
-		SetTileTable(TitleTiles);
-		DrawMap2(0,0,TitleMap);
+		FF_DEMO_CLEAR();
+		SetTileTable(TitleTilesOpt);
+		DrawMapRLE(0,0,TitleMapRle);
+#if WITH_UZENET
+		rtl_Print(3,SCREEN_TILES_V-9,PSTR("SELECT:"));
+		rtl_Print(3,SCREEN_TILES_V-7,PSTR("1 PLAYER"));
+		rtl_Print(3,SCREEN_TILES_V-5,PSTR("2 PLAYERS"));
+		rtl_Print(3,SCREEN_TILES_V-3,PSTR("UZENET"));
+#else
 		rtl_Print(3,SCREEN_TILES_V-7,PSTR("SELECT:"));
 		rtl_Print(3,SCREEN_TILES_V-5,PSTR("1 PLAYER"));
 		rtl_Print(3,SCREEN_TILES_V-3,PSTR("2 PLAYERS"));
-		rtl_Print(3,SCREEN_TILES_V-1,PSTR("CREDITS"));
+#endif
 		FadeIn(3,0);
+		__asm__ __volatile__(".global frog_title_ready\nfrog_title_ready:\nnop" ::: "memory");
 
 		while(1){
 			prng();
 			Frogs[0].State = 1;
+#if WITH_UZENET
+			Frogs[1].y = ((SCREEN_TILES_V-8)*8)+(cursorpos*16);
+#else
 			Frogs[1].y = ((SCREEN_TILES_V-6)*8)+(cursorpos*16);
+#endif
 			if(Frogs[0].y < Frogs[1].y){
 				if(Frogs[1].y - Frogs[0].y > 8)
 					Frogs[0].y+=4;
@@ -140,17 +234,18 @@ TITLETOP:
 			DrawSpriteFrame(STARTX,Frogs[0].y,0+((Frogs[0].BlinkTime<4)*3)+(Frogs[0].State)+16);
 			WaitVsync(1);
 //JoyVal[0] = BTN_START;OldJoyVal[0] = 0;Frogs[1].AIState = 0;Players=2;SoundsOn=0;//////////////////////////////////////////////////////////////////////
-			if(++idleticks > TITLEIDLETIME){Demo=1;return;
+			if(++idleticks > TITLEIDLETIME){FF_DEMO_START();return;
 			//	HighScoreScreen();
 			//	goto TITLETOP;
 			}
 			for(uint8_t i=0;i<2;i++){//pads updated in VsyncRoutine
+				bool mouse = FFInput_IsMouse(i);
 				if(JoyVal[i] && !OldJoyVal[i]){
 					if(JoyVal[i] == pgm_read_word(&KonamiCode[codepos[i]])){
 						if(++codepos[i] ==(sizeof(KonamiCode)/2) ){
 							FFTriggerPCM(SFX_FROG,24,255);
 							FadeIn(1,false);
-							Cheats[i] = !Cheats[i];
+							GameFlags ^= (uint8_t)(GF_CHEAT0 << i);
 							codepos[i] = 0;
 						}
 					}else
@@ -158,29 +253,54 @@ TITLETOP:
 				}
 				if(JoyVal[i])
 					idleticks = 0;
-				if((JoyVal[i] & BTN_START) && !(OldJoyVal[i] & BTN_START)){
+				uint16_t accept = (uint16_t)(BTN_START | (mouse ? BTN_A : 0u));
+				if((JoyVal[i] & accept) && !(OldJoyVal[i] & accept)){
 					FFTriggerPCM(SFX_FROG,24,180);//FFTriggerFx(SFX_GRAB1);
 					if(cursorpos < 2){
 						if(cursorpos == 0)
-							Players = 1;
+							GameFlags &= (uint8_t)~GF_TWO_PLAYER;
 						else{
 							Frogs[1].AIState = 0;//disable AI
-							Players = 2;
+							GameFlags |= GF_TWO_PLAYER;
 						}
 						return;
 					}
-					CreditScreen();
-					goto TITLETOP;
+#if WITH_UZENET
+					if(cursorpos == 2){
+						Frogs[1].AIState = 0;
+						/* Online matches are canonical two-player games; local title
+						 * cheats must not silently apply to whichever slot we receive. */
+						GameFlags &= (uint8_t)~(GF_CHEAT0|GF_CHEAT1);
+						GameFlags |= GF_TWO_PLAYER;
+						FF_UZENET_START();
+						if(UzeNetLobby())
+							return;
+						FF_DEMO_CLEAR();
+						goto TITLETOP;
+					}
+#endif
+
 				}
 
-				if((JoyVal[i] & BTN_UP) && !(OldJoyVal[i] & BTN_UP)){
+				/* Mouse title navigation is vertical: UpdatePads() maps mouse Y
+				 * to ordinary UP/DOWN while horizontal motion is ignored here. */
+				uint16_t previous = BTN_UP;
+				uint16_t next = BTN_DOWN;
+				if((JoyVal[i] & previous) && !(OldJoyVal[i] & previous)){
 						FFTriggerFx(SFX_GRAB1);
 					if(--cursorpos > 254)
+#if WITH_UZENET
 						cursorpos = 2;
-				}else if((JoyVal[i] & BTN_DOWN) && !(OldJoyVal[i] & BTN_DOWN)){
-					if(SoundsOn)
-						FFTriggerFx(SFX_GRAB1);
+#else
+						cursorpos = 1;
+#endif
+				}else if((JoyVal[i] & next) && !(OldJoyVal[i] & next)){
+					FFTriggerFx(SFX_GRAB1);
+#if WITH_UZENET
 					if(++cursorpos > 2)
+#else
+					if(++cursorpos > 1)
+#endif
 						cursorpos = 0;
 				}
 			}
@@ -192,9 +312,16 @@ TITLETOP:
 }
 
 
+/* High-score code runs after gameplay and hides sprites.  Reuse entity state
+ * as transient GUI workspace instead of permanently reserving a RAM tile.
+ * Two Frog structs hold the 32-byte EEPROM block / 30-byte row restore; the
+ * four compact Fly structs are exactly the 12-byte scrolling line buffer. */
+#define GUI_SCRATCH_BASE ((uint8_t *)Frogs)
+#define HIGHSCORE_LINE_BUFFER ((uint8_t *)Flies)
+
 inline bool ScrollEntry(uint8_t x, uint8_t y, uint8_t *buffer){
 
-	uint8_t restore[SCREEN_TILES_H];
+	uint8_t *restore = GUI_SCRATCH_BASE;
 	for(uint8_t i=0;i<SCREEN_TILES_H;i++)
 		restore[i] = vram[i+(y*VRAM_TILES_H)];
 
@@ -213,12 +340,13 @@ inline bool ScrollEntry(uint8_t x, uint8_t y, uint8_t *buffer){
 
 inline void HighScoreScreen(){
 
-	InGui = true;
+	uint8_t titleBlink = Frogs[0].BlinkTime;
+	GameFlags |= GF_IN_GUI;
 	FadeOut(3,true);
 	HideSprites();
 	for(uint8_t i=0;i<64;i++)
 		ram_tiles[i] = 0xD1;//generate bg color
-	SetTileTable(HighScoreTiles);
+	SetTileTable(HighScoreTilesOpt);
 	for(uint16_t i=0;i<VRAM_SIZE;i++)
 		vram[i] = 0;//point to bg ramtile color
 	for(uint8_t y=0;y<6;y++)
@@ -228,14 +356,14 @@ inline void HighScoreScreen(){
 		for(uint8_t x=20;x<SCREEN_TILES_H;x++)
 			vram[(y*VRAM_TILES_H)+x] = RAM_TILES_COUNT;//make the bottom highlight color
 
-	DrawMap2(24,21,HighScoreMap);//just draw the fly as a map, the rest is procedural
-	rtl_RamifyFontEx(1,highscorecharmap,charlist,compfont,0xD1,0xFF);
+	DrawMapRLE(24,21,HighScoreMapRle);//just draw the fly as a map, the rest is procedural
+	rtl_RamifyFont(1,highscorecharmap,0xD1,0xFF);
 	rtl_Print(20,5,PSTR("TOP FROGS"));
 	FadeIn(3,true);
 	
-	uint8_t stringbuf[33];
+	uint8_t *stringbuf = HIGHSCORE_LINE_BUFFER;
 	for(uint8_t i=0;i<5;i++){
-		EEPromScore(i,0,(uint8_t *)&stringbuf,0);
+		EEPromScore(i,0,stringbuf,0);
 		uint8_t t = stringbuf[5];
 		stringbuf[6] = ' ';
 		stringbuf[7] = ' ';
@@ -251,7 +379,7 @@ inline void HighScoreScreen(){
 			goto HIGHSCOREDONE;
 	}
 
-	uint16_t Delay;
+	uint16_t Delay = 0;
 	while(1){
 		prng();
 		WaitVsync(1);//pads updated in VsyncRoutine
@@ -268,6 +396,7 @@ inline void HighScoreScreen(){
 	}
 HIGHSCOREDONE:
 		FadeOut(3,true);
+		Frogs[0].BlinkTime = titleBlink;
 
 }
 
@@ -276,7 +405,7 @@ HIGHSCOREDONE:
 
 void CreditScreen(){
 
-	FadeOut(3,true);
+	DDRC=0;
 	HideSprites();
 	for(uint8_t i=0;i<64;i++){
 		ram_tiles[(4*64)+i] = 0xD1;
@@ -289,7 +418,7 @@ void CreditScreen(){
 			else
 				vram[(VRAM_TILES_H*y)+x] = 5;
 	}
-	rtl_RamifyFontEx(8,titlecharmap,charlist,compfont,0xD1,0xFF);
+	rtl_RamifyFont(8,titlecharmap,0xD1,0xFF);
 	rtl_Print(1,1,	PSTR("ORIGINAL GAME"));
 	rtl_Print(2,3,	PSTR("CHARLES DOTY"));
 	rtl_Print(1,10,	PSTR("BG GRAPHICS"));
@@ -298,32 +427,18 @@ void CreditScreen(){
 	rtl_Print(2,21,	PSTR("LEE WEBER"));
 //	rtl_Print(1,24, PSTR("PLAY TESTING"));
 
-	WaitVsync(1);
-	FadeIn(3,false);
-
-	while(1){
-		WaitVsync(1);//pads updated in VsyncRoutine
-		for(uint8_t i=0;i<2;i++){
-			if(JoyVal[i] && !(OldJoyVal[i])){
-				FadeOut(3,true);
-				return;
-			}
-		}
-	}
-
 }
-
 
 
 #define HIGHSCORE_RAMTILES_OFFSET (RAM_TILES_COUNT-2)*64
 
-void RamifyAndSortEEProm(){
+void RamifyAndSortEEProm(uint8_t score0, uint8_t score1){
 	for(uint8_t i=0;i<5;i++)//load all eeprom entries entirely into ram, 5 name byte, and 1 score byte each
 		EEPromScore(i,0,(uint8_t *)&ram_tiles[i*6],0);
 	
 	for(uint8_t i=5;i<7;i++){
 		ram_tiles[(i*6)] = i-5;//use a character that can't be in a high score name
-		ram_tiles[(i*6)+5] = Frogs[i-5].Score;
+		ram_tiles[(i*6)+5] = (i == 5) ? score0 : score1;
 	}
 
 	uint8_t keep_sorting = true;
@@ -344,7 +459,19 @@ void RamifyAndSortEEProm(){
 }
 
 inline bool HighScoreEntry(){//return;
-	InGui = true;
+	uint8_t score0 = Frogs[0].Score;
+	uint8_t score1 = Frogs[1].Score;
+	uint8_t onlineLocalSlot = 0xff;
+#if WITH_UZENET
+	if(FF_UZENET()){
+		onlineLocalSlot = UzeNet_GetLocalSlot();
+		/* High scores are local-machine records. Do not insert the remote
+		 * player's score under a name they cannot enter on this console. */
+		if(onlineLocalSlot == 0) score1 = 0;
+		else if(onlineLocalSlot == 1) score0 = 0;
+	}
+#endif
+	GameFlags |= GF_IN_GUI;
 	HideSprites();
 	WaitVsync(1);
 	uint8_t done[2] = {0,0};
@@ -352,14 +479,14 @@ inline bool HighScoreEntry(){//return;
 	uint8_t scoreplace[2] = {0,0};//which letter position we are on during entry
 
 	for(uint8_t i=0;i<SCREEN_TILES_H;i++)
-		vram[((SCREEN_TILES_V-1)*VRAM_TILES_H)+i] = 72+RAM_TILES_COUNT;//blank out words and time
+		vram[(SCOREY*VRAM_TILES_H)+i] = 72+RAM_TILES_COUNT;//blank out top HUD
 
 	WaitVsync(1);
 
 	//sprite are cleared so we can use ram_tiles as a buffer to do our high score sorting. once we know the position of a score
 	//this isn't very efficient code but easier this way. this code would need some changes to support more than 2 players
 
-	RamifyAndSortEEProm();
+	RamifyAndSortEEProm(score0,score1);
 
 	//player scores are added and the order was updated, now scan back through looking for 0 or 1 to determine board pos
 	for(uint8_t i=0;i<5;i++){
@@ -367,14 +494,18 @@ inline bool HighScoreEntry(){//return;
 			boardpos[ram_tiles[i*6]] = i;
 	}
 
-	if(Players < 2 || Cheats[1])
+	if(!FF_TWO_PLAYER() || FF_CHEAT(1))
 		boardpos[1] = 255;//bots and cheaters can't enter the list
-	if(Cheats[0])
+	if(FF_CHEAT(0))
 		boardpos[0] = 255;//cheaters never prosper...I wonder if that's really true?
+#if WITH_UZENET
+	if(onlineLocalSlot < 2)
+		boardpos[onlineLocalSlot ^ 1u] = 255;
+#endif
 
 	//now if the boardpos for the player is higher than 0-4 the score didn't make it to the list
 	//we know the position to write into eeprom, now we can RamifyFont() and get the names
-	rtl_RamifyFontEx(0,highscorecharmap,charlist,compfont,0xD0,255);//load up our fontset for name entry
+	rtl_RamifyFont(0,highscorecharmap,0xD0,255);//load up our fontset for name entry
 
 	if((boardpos[0] == 255) && (boardpos[1] == 255))
 		return true;
@@ -395,42 +526,42 @@ inline bool HighScoreEntry(){//return;
 
 
 OldJoyVal[0] = OldJoyVal[1] = 255;//I don't think this needs to be here anymore, but I'm too lazy to test if thats always true!
+	uint8_t flashcounter = 0;
 	while(true){
-		uint8_t flashcounter;
 		WaitVsync(1);
 		flashcounter++;
 		for(uint8_t i=0;i<MAXPLAYERS;i++){
 			if(boardpos[i] == 255 || done[i])//no high score or done entering
 				continue;
 
-
-if(!OldJoyVal[i]){
-			if((JoyVal[i] & BTN_LEFT) /*&& !(OldJoyVal[i] & BTN_LEFT)*/ && scoreplace[i]){
+			uint8_t pad = (onlineLocalSlot < 2) ? 0u : i;
+if(!OldJoyVal[pad]){
+			if((JoyVal[pad] & BTN_LEFT) /*&& !(OldJoyVal[i] & BTN_LEFT)*/ && scoreplace[i]){
 				//vram[  (VRAM_TILES_H*16)+5+(i*8)+scoreplace[i]  ] = 72+RAM_TILES_COUNT;//vram[].....overwrite character with blank
-				//scorename[(i*6)+scoreplace[i]] = ' ';
+				//scorename[(i*5)+scoreplace[i]] = ' ';
 				scoreplace[i]--;
 				FFTriggerFx(SFX_JUMP2);
-			}else if((JoyVal[i] & BTN_RIGHT) /*&& !(OldJoyVal[i] & BTN_RIGHT)*/ && scoreplace[i] < 4){
+			}else if((JoyVal[pad] & BTN_RIGHT) /*&& !(OldJoyVal[pad] & BTN_RIGHT)*/ && scoreplace[i] < 4){
 				scoreplace[i]++;
 				FFTriggerFx(SFX_JUMP2);
-			}else if((JoyVal[i] & BTN_UP)){// && !(OldJoyVal[i] & BTN_UP)){
-				if(scorename[(i*6)+scoreplace[i]] == ' ')
-					scorename[(i*6)+scoreplace[i]] = 'Z';
-				else if(--scorename[(i*6)+scoreplace[i]] < 'A')
-					scorename[(i*6)+scoreplace[i]] = ' ';
-			}else if((JoyVal[i] & BTN_DOWN)){// && !(OldJoyVal[i] & BTN_DOWN)){
-				if(scorename[(i*6)+scoreplace[i]] == ' ')
-					scorename[(i*6)+scoreplace[i]] = 'A';
-				else if(++scorename[(i*6)+scoreplace[i]] > 'Z')
-					scorename[(i*6)+scoreplace[i]] = ' ';
+			}else if((JoyVal[pad] & BTN_UP)){// && !(OldJoyVal[pad] & BTN_UP)){
+				if(scorename[(i*5)+scoreplace[i]] == ' ')
+					scorename[(i*5)+scoreplace[i]] = 'Z';
+				else if(--scorename[(i*5)+scoreplace[i]] < 'A')
+					scorename[(i*5)+scoreplace[i]] = ' ';
+			}else if((JoyVal[pad] & BTN_DOWN) || (FFInput_IsMouse(pad) && (JoyVal[pad] & BTN_B))){// mouse LMB cycles letter
+				if(scorename[(i*5)+scoreplace[i]] == ' ')
+					scorename[(i*5)+scoreplace[i]] = 'A';
+				else if(++scorename[(i*5)+scoreplace[i]] > 'Z')
+					scorename[(i*5)+scoreplace[i]] = ' ';
 			}
 		
-			if((JoyVal[i] & BTN_START)){// && !(JoyVal[i] & BTN_START))){
+			if((JoyVal[pad] & BTN_START)){// && !(JoyVal[pad] & BTN_START))){
 				scoreplace[i] = 4;
-				JoyVal[i] = BTN_A|BTN_START;
-				OldJoyVal[i] = BTN_START;
+				JoyVal[pad] = BTN_A|BTN_START;
+				OldJoyVal[pad] = BTN_START;
 			}
-			if(((JoyVal[i] & BTN_A))){// && !(OldJoyVal[i] & BTN_A))){
+			if(((JoyVal[pad] & BTN_A))){// && !(OldJoyVal[pad] & BTN_A))){
 				if(++scoreplace[i]==5){
 					scoreplace[i] = 4;
 					FFTriggerPCM(SFX_FROG,23,255);
@@ -440,17 +571,15 @@ if(!OldJoyVal[i]){
 			}
 }
 			for(uint8_t j=0;j<5;j++){
-				if(scorename[(i*6)+j] != ' ')
-					vram[  (VRAM_TILES_H*(SCREEN_TILES_V-10))+6+j+(i*12)] = 10+(scorename[(i*6)+j]-'A');//+(i*8)+scoreplace[i]
+				if(scorename[(i*5)+j] != ' ')
+					vram[  (VRAM_TILES_H*(SCREEN_TILES_V-10))+6+j+(i*12)] = 10+(scorename[(i*5)+j]-'A');//+(i*8)+scoreplace[i]
 				else
 					vram[(VRAM_TILES_H*(SCREEN_TILES_V-10))+6+j+(i*12)] = RAM_TILES_COUNT+72;
 			}
 			
-			//HACK
-			scorename[5] = scorename[11] = 0;//I don't know why it's getting corrupted, A button only?? meh...
 
 			if(!done[i] && (flashcounter&3) > 1){
-				if(scorename[(i*6)+scoreplace[i]] != ' ')
+				if(scorename[(i*5)+scoreplace[i]] != ' ')
 					vram[  (VRAM_TILES_H*(SCREEN_TILES_V-10))+6+scoreplace[i]+(i*12)] = 72+RAM_TILES_COUNT; 
 				else
 				vram[  (VRAM_TILES_H*(SCREEN_TILES_V-10))+6+scoreplace[i]+(i*12)] = 12+RAM_TILES_COUNT; 
@@ -460,10 +589,10 @@ if(!OldJoyVal[i]){
 
 		if(done[0] && done[1]){
 			FadeOut(3,true);
-			RamifyAndSortEEProm();
+			RamifyAndSortEEProm(score0,score1);
 			for(uint8_t j=0;j<5;j++){
 				if(ram_tiles[(j*6)] < MAXPLAYERS){
-					uint8_t pnameoff = ram_tiles[(j*6)]*6;//we stored 0 or 1 for player num in RamifyAndSortEEProm()
+					uint8_t pnameoff = ram_tiles[(j*6)]*5;//we stored 0 or 1 for player num in RamifyAndSortEEProm()
 					for(uint8_t k=0;k<5;k++)
 						ram_tiles[(j*6)+k] = scorename[pnameoff+k];
 				}
@@ -481,10 +610,13 @@ if(!OldJoyVal[i]){
 
 
 
+/* Two aligned-X, unaligned-Y 16x16 frogs can consume RAM tiles 0..11. */
+#define GAMEOVER_FONT_RAM_START 12
+
 //const uint8_t gameover_colors[] PROGMEM = {};
 inline void GameOver(){
-	InGui = true;
-	if(Demo)
+	GameFlags |= GF_IN_GUI;
+	if(FF_DEMO())
 		return;
 	//uint16_t	Delay	= ENDDELAY;
 	WaitVsync(2);
@@ -492,11 +624,11 @@ inline void GameOver(){
 
 
 	for(uint8_t i=0;i<SCREEN_TILES_H;i++)
-		vram[((SCREEN_TILES_V-1)*VRAM_TILES_H)+i] = vram[(SCREEN_TILES_V-2)*VRAM_TILES_H];//blank out scores and time
+		vram[(SCOREY*VRAM_TILES_H)+i] = 72+RAM_TILES_COUNT;//blank out top HUD
 
 //	uint8_t gameover_color_index = 0;
 	WaitVsync(1);
-	rtl_RamifyFontEx(11,gameovercharmap,charlist,compfont,0xD0,255);
+	rtl_RamifyFont(GAMEOVER_FONT_RAM_START,gameovercharmap,0xD0,255);
 	WaitVsync(1);
 	DDRC = 255;//go fullbright since we were doing a night time effect
 //Frogs[0].Score=2;
@@ -518,7 +650,10 @@ inline void GameOver(){
 	DrawNumber(Frogs[0].Score, ENDSCORE1X-(Frogs[0].Score<10)+(Frogs[0].Score>99),SCREEN_TILES_V-9,0);
 	DrawNumber(Frogs[1].Score, ENDSCORE2X,SCREEN_TILES_V-9,0);
 	WaitVsync(256);
-	if(!HighScoreEntry()){//did anyone take the time to enter a score? then don't do the wait loop	
+	uint8_t titleBlink = Frogs[0].BlinkTime;
+	bool enteredScore = HighScoreEntry();
+	Frogs[0].BlinkTime = titleBlink;
+	if(!enteredScore){//did anyone take the time to enter a score? then don't do the wait loop	
 /*		while(1){
 			WaitVsync(1);//pads updated in VsyncRoutine
 
@@ -540,9 +675,8 @@ inline void GameOver(){
 #define PAUSEMENUW 10
 #define PAUSEMENUH 8
 //const uint8_t FadeAdjustedBG[] PROGMEM = {0xC0,0xC0,0xC0,0xC0,0xC0,0xC0,0};
-const uint8_t FadeAdjustedFG[] PROGMEM = {0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0};
-inline void PauseMenu(){
-	InGui = true;
+static inline void PauseMenu(){
+	GameFlags |= GF_IN_GUI;
 	uint8_t cursorpos = 0;
 	uint8_t escapemenu = 0;
 	HideSprites();
@@ -550,11 +684,13 @@ inline void PauseMenu(){
 	FFTriggerFx(SFX_PAUSE);
 	for(uint8_t y=0;y<=PAUSEMENUH;y++)
 		for(uint8_t x=0;x<=PAUSEMENUW;x++)
-			ram_tiles[((RAM_TILES_COUNT-4)*64)+(y*(PAUSEMENUW+1))+x] = vram[(VRAM_TILES_H*((PAUSEMENUY)+y))+PAUSEMENUX+x];//save tiles underneath menu
+			ram_tiles[((RAM_TILES_COUNT-2)*64)+(y*(PAUSEMENUW+1))+x] = vram[(VRAM_TILES_H*((PAUSEMENUY)+y))+PAUSEMENUX+x];//save tiles underneath menu
 	
 
-	rtl_RamifyFontEx(0,pausecharmap,charlist,compfont,0xC0,pgm_read_byte(&FadeAdjustedFG[ColorIndex]));
-	//WaitVsync(1);
+	/* PauseMenu is called after this frame's timer decrement.  The final
+	 * shade begins on the 13:00 render frame, which leaves 12:59 here. */
+	rtl_RamifyFont(0,pausecharmap,0xC0,(TimeSeconds < 13)?0:0xFF);
+	RamifyMenuTiles();
 
 	while(true){
 		WaitVsync(1);
@@ -570,13 +706,13 @@ inline void PauseMenu(){
 				FFTriggerFx(SFX_TONGUE1);	
 			}else if(((JoyVal[i] & BTN_LEFT) && !(OldJoyVal[i] & BTN_LEFT)) || ((JoyVal[i] & BTN_RIGHT) && !(OldJoyVal[i] & BTN_RIGHT))){
 				if(cursorpos == 1){//music
-					MusicOn = !MusicOn;
-					if(!MusicOn)
+					GameFlags ^= GF_MUSIC_ON;
+					if(!FF_MUSIC_ON())
 						StopSong();
 					else
 						ResumeSong();
 				}else if(cursorpos == 2){//sounds
-					SoundsOn = !SoundsOn;
+					GameFlags ^= GF_SOUNDS_ON;
 					FFTriggerFx(SFX_TONGUE1);	
 				}
 			}
@@ -586,7 +722,7 @@ inline void PauseMenu(){
 					escapemenu = true;
 				}else if(cursorpos == 3){//quit
 					escapemenu = true;
-					Demo = 255;//break out to main menu the same way demos do.
+					FF_DEMO_STOP();//break out to main menu the same way demos do.
 				}
 			}
 		}
@@ -594,19 +730,19 @@ inline void PauseMenu(){
 		if(escapemenu)
 			break;
 		DrawMenu (PAUSEMENUX+0,PAUSEMENUY+0,PAUSEMENUW,PAUSEMENUH);
-		SetTile	 (PAUSEMENUX+0,PAUSEMENUY+1+(cursorpos*2),MENUSTART+4);
+		MenuSetTile(PAUSEMENUX,PAUSEMENUY+1+(cursorpos*2),4);
 		rtl_Print(PAUSEMENUX+1,PAUSEMENUY+1,PSTR("RESUME"));
-		//rtl_Print(PAUSEMENUX+1,PAUSEMENUY+3,PSTR("MUSIC ON"));if(!MusicOn)	{rtl_Print(PAUSEMENUX+7,PAUSEMENUY+3,PSTR("OFF"));}
-		if(!MusicOn)	{rtl_Print(PAUSEMENUX+1,PAUSEMENUY+3,PSTR("MUSIC OFF"));}else{rtl_Print(PAUSEMENUX+1,PAUSEMENUY+3,PSTR("MUSIC ON"));}
-		if(!SoundsOn)	{rtl_Print(PAUSEMENUX+1,PAUSEMENUY+5,PSTR("SFX   OFF"));}else{rtl_Print(PAUSEMENUX+1,PAUSEMENUY+5,PSTR("SFX   ON"));}
+		//rtl_Print(PAUSEMENUX+1,PAUSEMENUY+3,PSTR("MUSIC ON"));if(!FF_MUSIC_ON())	{rtl_Print(PAUSEMENUX+7,PAUSEMENUY+3,PSTR("OFF"));}
+		if(!FF_MUSIC_ON())	{rtl_Print(PAUSEMENUX+1,PAUSEMENUY+3,PSTR("MUSIC OFF"));}else{rtl_Print(PAUSEMENUX+1,PAUSEMENUY+3,PSTR("MUSIC ON"));}
+		if(!FF_SOUNDS_ON())	{rtl_Print(PAUSEMENUX+1,PAUSEMENUY+5,PSTR("SFX   OFF"));}else{rtl_Print(PAUSEMENUX+1,PAUSEMENUY+5,PSTR("SFX   ON"));}
 		rtl_Print(PAUSEMENUX+1,PAUSEMENUY+7,PSTR("QUIT"));
 
 	}
 	for(uint8_t y=0;y<=PAUSEMENUH;y++)
 		for(uint8_t x=0;x<=PAUSEMENUW;x++)
-			vram[(VRAM_TILES_H*((PAUSEMENUY)+y))+PAUSEMENUX+x] = ram_tiles[((RAM_TILES_COUNT-4)*64)+(y*(PAUSEMENUW+1))+x];//restore tiles underneath menu
+			vram[(VRAM_TILES_H*((PAUSEMENUY)+y))+PAUSEMENUX+x] = ram_tiles[((RAM_TILES_COUNT-2)*64)+(y*(PAUSEMENUW+1))+x];//restore tiles underneath menu
 	WaitVsync(1);
-	InGui = false;
+	GameFlags &= (uint8_t)~GF_IN_GUI;
 }
 
 
@@ -649,3 +785,4 @@ void RamifyFromSD(uint16_t id){
 	pf_read((BYTE *)vram,(VRAM_TILES_H*SCREEN_TILES_V),&br);
 */
 }
+

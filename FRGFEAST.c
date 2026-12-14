@@ -11,65 +11,248 @@
 #include "data/sound/patches.inc"
 #include "data/sound/music-compressed.inc"
 
-#include "rtl.h"
 #include "FFDefines.h"
 #include "graphics.h"
+#include "net/uzenet_pipe.h"
+#include "input/frog_input.h"
+
+/* UzeVBP performs its Hyperkin-compatible controller transaction from
+ * foreground code, not from a VSync callback.  Route FrogFeast's explicit
+ * waits through the same arrangement: sample immediately before sleeping, so
+ * the existing post-VSync UpdatePads() sees that sample on the upcoming frame. */
+#define WaitVsync FFInput_WaitVsync
+
+#include "rtl.h"
 #include "gui.h"
 #include "ai.h"
 
+#if WITH_UZENET
+#include <spiram.h>
+#ifndef FF_ROLLBACK_BLANK
+#define FF_ROLLBACK_BLANK 0
+#endif
+extern volatile uint8_t render_lines_count;
+/* Eight slots preserve four previous frames plus the current boundary and
+ * the older confirmed checkpoint used by CHECK. No SRAM staging buffer. */
+void FrogSave(uint16_t frame){
+    SpiRamWriteFrom(0,(frame&7u)*64u,&game,sizeof game);
+}
+void FrogRestore(uint16_t frame){
+    SpiRamReadInto(0,(frame&7u)*64u,&game,sizeof game);
+}
+uint32_t FrogNetworkHash(uint16_t frame){
+    uint32_t hash=2166136261UL;
+    SpiRamSeqReadStart(0,(frame&7u)*64u);
+    for(uint8_t i=0;i<64;i++){
+        uint8_t v=SpiRamSeqReadU8();
+        if(i==62)v&=0xe0; /* Local music/sound preferences are not game state. */
+        hash=(hash^v)*16777619UL;
+    }
+    SpiRamSeqReadEnd();
+    return hash;
+}
+static uint8_t FrogSpi(uint8_t v){
+    (void)SPSR;(void)SPDR;
+    SPDR=v;while(!(SPSR&_BV(SPIF))){}
+    return SPDR;
+}
+static bool FrogRollbackInit(void){
+    /* CMD0 with CS low enters SPI mode. Leave the SD in idle, deselected:
+     * no filesystem, ACMD41, OCR, or sector I/O is needed by this game.
+     * This is required even when the bootloader normally initializes it. */
+    PORTA|=_BV(PA4);DDRA|=_BV(PA4);
+    PORTD|=_BV(PD6);DDRD|=_BV(PD6);
+    PORTB|=_BV(PB4);DDRB|=_BV(PB4)|_BV(PB5)|_BV(PB7);
+    SPCR=_BV(SPE)|_BV(MSTR)|_BV(SPR1)|_BV(SPR0);SPSR=0;
+    for(uint8_t i=0;i<10;i++)FrogSpi(255);
+    PORTD&=~_BV(PD6);
+    FrogSpi(0x40);
+    for(uint8_t i=0;i<4;i++)FrogSpi(0);
+    FrogSpi(0x95);
+    uint8_t response=255;
+    for(uint8_t i=0;i<16 && response==255;i++)response=FrogSpi(255);
+    PORTD|=_BV(PD6);FrogSpi(255);
+    if(response!=1 && response!=255)return false;
+    if(!SpiRamInit())return false;
+    PORTA&=~_BV(PA4);FrogSpi(1);FrogSpi(0x40);PORTA|=_BV(PA4);
+    return true;
+}
+#endif
+
+/* A single deterministic step, also used for headless resimulation. */
+void FrogStep(void){
+    if(game.ended){
+        if(FF_UZENET() && game.ended==6){
+            for(uint8_t i=0;i<2;i++)if(!Frogs[i].Wait){
+                uint16_t pressed=JoyVal[i]&~OldJoyVal[i];
+                if(pressed&BTN_UP)Frogs[i].AIState=0;
+                if(pressed&BTN_DOWN)Frogs[i].AIState=1;
+                if(pressed&(BTN_A|BTN_START))Frogs[i].Wait=1+Frogs[i].AIState;
+            }
+            if(Frogs[0].Wait==2 || Frogs[1].Wait==2 || (Frogs[0].Wait && Frogs[1].Wait))
+                game.ended=7;
+        }else{
+            game.ended++;
+            if(FF_UZENET() && game.ended==12 && Frogs[0].Wait==1 && Frogs[1].Wait==1){
+                /* The decision is now beyond the four-frame prediction window.
+                 * Reset inside the deterministic step so replay can cross it. */
+                memset(Frogs,0,sizeof Frogs);memset(Flies,0,sizeof Flies);
+                ResetLogic();TimeSeconds=90;FF_SET_TIME_SUB(0);game.ended=0;
+            }
+        }
+        return;
+    }
+    if(FF_UZENET()){
+        /* Test each pad independently: two players holding one button each
+         * must not manufacture a quit chord. */
+        if((JoyVal[0]&(BTN_START|BTN_SELECT))==(BTN_START|BTN_SELECT) ||
+           (JoyVal[1]&(BTN_START|BTN_SELECT))==(BTN_START|BTN_SELECT)){
+            Frogs[0].Wait=Frogs[1].Wait=2;game.ended=7;return;
+        }
+    }
+    UpdateFrogs();CheckFlies();UpdateFlies();
+    if(!(TimeSeconds|FF_TIME_SUB()) && !(Frogs[0].State&JUMPING) && !(Frogs[1].State&JUMPING)){
+        game.ended=1;
+        Frogs[0].Wait=Frogs[1].Wait=Frogs[0].AIState=Frogs[1].AIState=0;
+    }
+    if(TimeSeconds|FF_TIME_SUB()){
+        if(FF_TIME_SUB())TimeState--;
+        else{TimeSeconds--;FF_SET_TIME_SUB(59);}
+    }
+}
+
+static uint8_t round_menu;
+static void FrogStage(void){
+    SetTileTable(StageTilesOpt);
+    DrawMapRLE(0,0,StageMapRle);
+    SetTile(TIMEX+1,TIMEY,188);
+}
+static void FrogDraw(void){
+    if(FF_UZENET() && game.ended>=6){
+        if(!round_menu){
+            HideSprites();
+            rtl_RamifyFont(0,PSTR("ACDEILNOPQRSTUVWXY"),MENU_FILL_COLOR,0xFF);
+            RamifyMenuTiles();DrawMenu(1,6,27,13);
+            rtl_Print(10,8,PSTR("ROUND OVER"));
+            for(uint8_t i=0;i<2;i++){
+                uint8_t x=4+15*i;
+                rtl_Print(x,12,PSTR("CONTINUE"));rtl_Print(x,14,PSTR("QUIT"));
+            }
+            rtl_Print(5,18,PSTR("UP DOWN   A SELECT"));
+            DDRC=255;
+        }
+        uint8_t state=1|(Frogs[0].AIState<<1)|(Frogs[1].AIState<<2)|
+            (Frogs[0].Wait<<3)|(Frogs[1].Wait<<5);
+        if(state!=round_menu)for(uint8_t i=0;i<2;i++){
+            uint8_t x=2+15*i;
+            MenuSetTile(x,12,5);MenuSetTile(x,14,5);
+            rtl_Print(x,12+2*Frogs[i].AIState,PSTR("X"));
+            for(uint8_t j=0;j<5;j++)MenuSetTile(x+2+j,16,5);
+            if(Frogs[i].Wait)rtl_Print(x+2,16,PSTR("READY"));
+        }
+        round_menu=state;return;
+    }
+    if(round_menu){FrogStage();round_menu=0;}
+    uint8_t elapsed=90-TimeSeconds;
+    if(elapsed)elapsed--;
+    uint8_t fade=elapsed/11;
+    if(fade>7)fade=7;
+    /* Leave the kernel's asynchronous opening FadeIn in control until the
+     * first day/night transition. Reasserting palette zero cancels the fade. */
+    if(fade)DDRC=pgm_read_byte(CustomFadeTable+fade);
+    Render();
+}
 
 void GameLoop(){
 
-	InGui = false;
-	if(!Demo)
+	GameFlags &= (uint8_t)~GF_IN_GUI;
+	if(!FF_DEMO())
 		StartSong(TitleSong);
+
+	if(FF_UZENET()){
+		/* Matchmaking supplies the canonical slot and shared seed.  Reset the
+		 * game PRNG here so any title/lobby animation randomness is irrelevant. */
+		GameFlags |= GF_TWO_PLAYER;
+		GameFlags &= (uint8_t)~(GF_FLY_SIDE|GF_CHEAT0|GF_CHEAT1);
+		/* ResetLogic historically leaves velocity, frame, chain and inactive
+		 * fly positions from the preceding demo/game. Normalize all of them. */
+		memset(Frogs,0,sizeof Frogs);
+		memset(Flies,0,sizeof Flies);
+		seedprng(UzeNet_GetSeed());
+		OldJoyVal[0] = OldJoyVal[1] = JoyVal[0] = JoyVal[1] = 0;
+	}
+
 	FadeIn(3,false);
 	ResetLogic();
 
-	SetTileTable(StageTiles);
-	DrawMap2(0,0,StageMap);
+	FrogStage();round_menu=0;
 
-	Time		= GAMETIME;
-//Time = 1;//for fast EEPROM debugging, I'm about 30% sure that 90% of the EEPRom bugs are gone :)
+	TimeSeconds = 90;
+	game.ended=0;
+#if WITH_UZENET
+	if(FF_UZENET() && !FrogRollbackInit()){UzeNet_ForceError();return;}
+#endif
+	FF_SET_TIME_SUB(0);
+	if(FF_UZENET())
+		UzeNet_BeginRound();
+
 //Frogs[0].Score = 39;
-	ColorTime	= 11*60L;//COLORTIMELENGTH;
-	ColorIndex	= 0;
-	LastAction	= 0;
 
 	while (1){
+
+#if WITH_UZENET
+        if(FF_UZENET()){
+            /* Use the foreground part of the wait for repairs. Live grants
+             * still wait for the next video boundary, at most one per loop. */
+            FFInput_Poll();
+            ClearVsyncFlag();
+            uint16_t p0,p1;
+            do {
+                UzeNet_QueueInput(FFInput_Read(0));
+                UzeNet_Update();
+                if(UzeNet_HasError())break;
+                if(!GetVsyncFlag() && !UzeNet_HasRepair())continue;
+                if(!UzeNet_ExchangeInputs(FFInput_Read(0),&p0,&p1))continue;
+                OldJoyVal[0]=JoyVal[0];OldJoyVal[1]=JoyVal[1];
+                JoyVal[0]=p0;JoyVal[1]=p1;
+                FrogStep();
+                __asm__ __volatile__(".global frog_logic_done\nfrog_logic_done:\nnop" ::: "memory");
+                UzeNet_CompleteFrame();
+                __asm__ __volatile__(".global frog_network_step_done\nfrog_network_step_done:\nnop" ::: "memory");
+            }while(frog_replaying || (!GetVsyncFlag() &&
+                    (!FF_ROLLBACK_BLANK || render_lines_count)));
+            /* Mode 3 draws its full configured height when entered. Enabling
+             * it partway through a blank field would overrun the field. The
+             * vsync counter still runs with zero visible lines (the render
+             * flag does not), so re-enable only at the next field boundary. */
+            if(FF_ROLLBACK_BLANK && !render_lines_count){
+                uint16_t tick=GetVsyncCounter();
+                while(GetVsyncCounter()==tick)UzeNet_Pump();
+                render_lines_count=FRAME_LINES;
+            }
+            if(UzeNet_HasError()){SetSpriteVisibility(true);break;}
+            FrogDraw();
+            SetSpriteVisibility(true);
+            if(game.ended>=12)break; /* Confirmed quit; Continue resets inside FrogStep. */
+            continue;
+        }
+#endif
+
 		WaitVsync(1);
+        FrogStep();FrogDraw();
+        if(game.ended)break;
+		if(FF_DEMO_ABORT())
+			break;
 
-
-
-//DrawNumber(ColorTime>>8,3,SCREEN_TILES_V-1,0);
-//DrawNumber(ColorTime,8,SCREEN_TILES_V-1,0);
-//DrawNumber(ColorIndex,19,SCREEN_TILES_V-1,0);
-		if(!ColorTime){
-			if(ColorIndex < NUMCOLORSHADES){
-				ColorTime = 11*60L;//COLORTIMELENGTH;
-				DDRC = pgm_read_byte(&CustomFadeTable[++ColorIndex]);
+		/* A local pause would let one peer advance while the other is stopped.
+		 * Keep pause local-only until it becomes a synchronized Room command. */
+		if(!FF_UZENET()){
+			for(uint8_t i=0;i<MAXPLAYERS;i++){
+				if((JoyVal[i] & BTN_START) && !(OldJoyVal[i] & BTN_START)){
+					PauseMenu();
+					break;
+				}
 			}
-		}
-			ColorTime--;
-
-		UpdateFrogs();
-		CheckFlies();
-		UpdateFlies();
-		Render();
-
-		if(!Time && !(Frogs[0].State & (JUMPING)) && !(Frogs[1].State & (JUMPING))){//let each frog finish jumping if they were in the middle of it
-			break;
-		}
-		else if(Time)
-			Time--;
-		if(Demo == 255)
-			break;
-
-		for(uint8_t i=0;i<MAXPLAYERS;i++){
-			if((JoyVal[i] & BTN_START) && !(OldJoyVal[i] & BTN_START)){
-				PauseMenu();
-				break;
-			}	
 		}
 	}
 
@@ -124,7 +307,7 @@ void UpdateFrogs(){
 				Frogs[i].AIState = AI_SIT;
 				Frogs[i].State |= SITTING;
 			}else{
-				if((JoyVal[i] & (BTN_A|BTN_B|BTN_X|BTN_Y)) && !(OldJoyVal[i] & (BTN_A|BTN_B|BTN_X|BTN_Y)) && ((prng()&5) < 2)){
+				if((JoyVal[i] & (BTN_A|BTN_B|BTN_X|BTN_Y)) && !(OldJoyVal[i] & (BTN_A|BTN_B|BTN_X|BTN_Y)) && !(prng()&4)){
 					if(Frogs[i].Wait < 6)
 						Frogs[i].Wait = 0;
 					else
@@ -191,8 +374,8 @@ void UpdateFrogs(){
 			Frogs[i].yFrac = 0;
 			Frogs[i].xVel = 0;
 			Frogs[i].yVel = 0;
-			Frogs[i].AirTime = 0;
-			if(true && Time){//!Frogs[i].Wait){//don't update yet if we just: got out of the water,landed,hopped
+			Frogs[i].TongueTime = 0;
+			if(TimeSeconds | FF_TIME_SUB()){//!Frogs[i].Wait){//don't update yet if we just: got out of the water,landed,hopped
 				if((Frogs[i].State & FACING)){//looking right
 					if((JoyVal[i] & BTN_LEFT)){//looking right, wanting to look left
 						//Frogs[i].Facing = 0;
@@ -231,7 +414,6 @@ void UpdateFrogs(){
 				Frogs[i].State = (JUMPING|(Frogs[i].State & FACING));
 				//Frogs[i].AIState = AI_JUMP;//AI_CENTER WILL SOMETIMES JUMP, SO AI HAS TO SET THIS ITSELF
 				Frogs[i].yVel = JUMPINITIALACCELERATION;
-				Frogs[i].JumpCeiling = JUMPMAXHEIGHT;
 				Frogs[i].xVel = JUMPINITIALXMOMENTUM;
 				FFTriggerPCM(SFX_FROG,23+(prng()%3),180);
 			}
@@ -239,7 +421,9 @@ void UpdateFrogs(){
 
 		if(Frogs[i].State & HOPPING){//can't do anything but finish our hop
 			Frogs[i].Frame = 1;
-			if(++Frogs[i].AirTime == HOPLENGTH){
+			/* TongueTime is unused while HOPPING. Sitting resets it to zero,
+			 * so it can carry the 0..7 hop phase without another Frog byte. */
+			if(++Frogs[i].TongueTime == HOPLENGTH){
 				Frogs[i].Wait = HOPWAIT;
 				Frogs[i].y		= FROGY;
 				Frogs[i].State ^= HOPPING;
@@ -249,12 +433,12 @@ void UpdateFrogs(){
 						Frogs[i].x--;
 				else if((Frogs[i].State & FACING) && Frogs[i].x < (SCREENRIGHT - 16))
 						Frogs[i].x++;
-				Frogs[i].y = FROGY-pgm_read_byte(&HopWave[Frogs[i].AirTime]);
+				Frogs[i].y = FROGY-pgm_read_byte(&HopWave[Frogs[i].TongueTime]);
 			}
 
 		}else if(Frogs[i].State & JUMPING){
 			Frogs[i].Frame = 1;
-			if(!(JoyVal[i] & JUMP_BUTTON) || (Frogs[i].State & JUMPQUIT) || (Frogs[i].y <= Frogs[i].JumpCeiling)){
+			if(!(JoyVal[i] & JUMP_BUTTON) || (Frogs[i].State & JUMPQUIT) || (Frogs[i].y <= ((Frogs[i].State & LOW_JUMP_CEILING) ? DOUBLEJUMPCEILING : JUMPMAXHEIGHT))){
 				Frogs[i].State |= JUMPQUIT;
 				if(Frogs[i].yVel > GRAVITYPERTICK<<1)
 					Frogs[i].yVel -= GRAVITYPERTICK<<1;
@@ -272,9 +456,9 @@ void UpdateFrogs(){
 				Frogs[i].yVel -= (GRAVITYPERTICK>>2);
 				if(Frogs[i].yVel > JUMPMAXACCELERATIONPERTICK)
 					Frogs[i].yVel = JUMPMAXACCELERATIONPERTICK;
-				Frogs[i].yFrac += Frogs[i].yVel;
-				Frogs[i].y -= (Frogs[i].yFrac>>8);//add whole units
-				Frogs[i].yFrac &= 0xFF;//save fractional remainder
+				uint16_t yAccum = (uint16_t)Frogs[i].yFrac + (uint16_t)Frogs[i].yVel;
+				Frogs[i].y -= (uint8_t)(yAccum >> 8);//add whole units
+				Frogs[i].yFrac = (uint8_t)yAccum;//save fractional remainder
 			}
 		}
 		
@@ -288,9 +472,9 @@ void UpdateFrogs(){
 				if(Frogs[i].yVel > GRAVITYMAXPERTICK*6)
 					Frogs[i].yVel = GRAVITYMAXPERTICK*6;
 			}
-			Frogs[i].yFrac += Frogs[i].yVel;
-			Frogs[i].y += (Frogs[i].yFrac>>8);
-			Frogs[i].yFrac &= 0xFF;
+			uint16_t yAccum = (uint16_t)Frogs[i].yFrac + (uint16_t)Frogs[i].yVel;
+			Frogs[i].y += (uint8_t)(yAccum >> 8);
+			Frogs[i].yFrac = (uint8_t)yAccum;
 
 			if(Frogs[i].y >= FROGY){
 				Frogs[i].y = FROGY;
@@ -310,10 +494,9 @@ void UpdateFrogs(){
 
 			//check if we did a double jump
 			if(!(Frogs[i].State & DOUBLEJUMPED) && Frogs[i].yVel < DOUBLEJUMPVELOCITYWINDOW && (JoyVal[i]&JUMP_BUTTON) && !(OldJoyVal[i]&JUMP_BUTTON)){
-				Frogs[i].State = (JUMPING|DOUBLEJUMPED|(Frogs[i].State & FACING));
+				Frogs[i].State = (JUMPING|DOUBLEJUMPED|LOW_JUMP_CEILING|(Frogs[i].State & FACING));
 				//Frogs[i].AIState = AI_JUMP;
 				Frogs[i].yVel = JUMPINITIALACCELERATION;
-				Frogs[i].JumpCeiling = DOUBLEJUMPCEILING;
 				Frogs[i].xVel = JUMPINITIALXMOMENTUM;
 				FFTriggerFx(SFX_JUMP1);
 			}
@@ -342,7 +525,7 @@ void UpdateFrogs(){
 				}else if(JoyVal[i] & BTN_LEFT){
 					if(Frogs[i].xVel < STEERACCELERATION){
 						Frogs[i].xVel = 0;
-						Frogs[i].State ^ FACING;
+						Frogs[i].State ^= FACING;
 					//	Frogs[i].xFrac = 0;
 					}else
 						Frogs[i].xVel -= STEERACCELERATION; 
@@ -352,31 +535,28 @@ void UpdateFrogs(){
 			//check for wall jump
 			if(JoyVal[i] & JUMP_BUTTON && !(OldJoyVal[i] & JUMP_BUTTON)){
 				if((Frogs[i].x < 2 && (Frogs[i].State & FACING)) || (Frogs[i].x > (SCREEN_TILES_H*TILE_WIDTH)-((TILE_WIDTH*2)+2) && !(Frogs[i].State & FACING))){
-					Frogs[i].State = (JUMPING|(Frogs[i].State & FACING));
+					Frogs[i].State = (JUMPING|LOW_JUMP_CEILING|(Frogs[i].State & FACING));
 					Frogs[i].xVel = JUMPINITIALXMOMENTUM*4;
 					Frogs[i].yVel = JUMPINITIALACCELERATION;
-					Frogs[i].JumpCeiling = DOUBLEJUMPCEILING;
-					FFTriggerFx(SFX_JUMP1);
+						FFTriggerFx(SFX_JUMP1);
 				}
 			}
 			//HACK
 			if(Frogs[i].xVel == 0){
 				if(JoyVal[i] & BTN_RIGHT)
 					Frogs[i].State |= FACING;
-				else if(JoyVal[i] & BTN_LEFT){
-					Frogs[i].State |= FACING;
-					Frogs[i].State ^= FACING; 
-				}
+				else if(JoyVal[i] & BTN_LEFT)
+					Frogs[i].State &= (uint16_t)~FACING;
 			}
 
 			
-			Frogs[i].xFrac += Frogs[i].xVel;
+			uint16_t xAccum = (uint16_t)Frogs[i].xFrac + (uint16_t)Frogs[i].xVel;
 			if(Frogs[i].State & FACING)//right
-				Frogs[i].x += (Frogs[i].xFrac>>8);
+				Frogs[i].x += (uint8_t)(xAccum >> 8);
 			else
-				Frogs[i].x -= (Frogs[i].xFrac>>8);
+				Frogs[i].x -= (uint8_t)(xAccum >> 8);
 
-			Frogs[i].xFrac &= 0xFF;//save lower byte
+			Frogs[i].xFrac = (uint8_t)xAccum;//save lower byte
 
 
 
@@ -430,9 +610,9 @@ inline void CheckFlies(){
 		if(!(Frogs[i].State  & TONGUEING))
 			continue;
 		for(uint8_t j=0;j<MAXFLIES;j++){
-			if(!(Flies[j].State & ACTIVE) || Flies[j].RebirthTimer)
+			if(!FF_FLY_ACTIVE(j) || !FF_FLY_ALIVE(j))
 				continue;
-			uint8_t w = pgm_read_byte(&TongueLength[Frogs[i].TongueTime >> 1])+(Cheats[i]*24);
+			uint8_t w = pgm_read_byte(&TongueLength[Frogs[i].TongueTime >> 1])+(FF_CHEAT(i)*24);
 			int16_t x1 = (int16_t)((Frogs[i].State & FACING)?(Frogs[i].x+16):(Frogs[i].x-w));
 			if(	(Frogs[i].y+6 < Flies[j].y) ||
 				(Frogs[i].y+4 > Flies[j].y+8) ||
@@ -452,62 +632,52 @@ inline void CheckFlies(){
 
 inline void UpdateFlies(){
 
-	if((uint16_t)(prng()&0x1FF) == 0x1FF){
-		if(FlyCount == MAXFLIES){FlyCount--;}else{FlyCount++;}
-	}
+	if((uint16_t)(prng()&0x1FF) == 0x1FF)
+		GameFlags ^= GF_FLY4;
 
-
+	uint8_t flyCount = FF_FLY_COUNT();
 	for(uint8_t i=0;i<MAXFLIES;i++){
-		if(!(Flies[i].State & ACTIVE)){
-			if(i == FlyCount-1){//we want another fly for a while
-				Flies[i].State |= ACTIVE;
+		if(!FF_FLY_ACTIVE(i)){
+			if(i == flyCount-1){//we want another fly for a while
 				Flies[i].RebirthTimer = 1;
 			}else
 				continue;
 		}
-		if(Flies[i].RebirthTimer){//waiting to come back to life
+		if(!FF_FLY_ALIVE(i)){//waiting to come back to life
 			if(!(--Flies[i].RebirthTimer)){
-				if(i == FlyCount){//we want 1 less fly, for now
-					Flies[i].State |= ACTIVE;
-					Flies[i].State ^= ACTIVE;
+				if(i == flyCount){//we want 1 less fly, for now
+					Flies[i].RebirthTimer = FLY_INACTIVE;
 					continue;
 				}
-				if(!FlySide){
+				if(!FF_FLY_SIDE()){
 					Flies[i].x = SCREENLEFT;
-					Flies[i].State |= FACING;
+					Flies[i].RebirthTimer = FLY_ALIVE_RIGHT;
 				}else{
 					Flies[i].x = SCREENRIGHT - 8;
-					Flies[i].State |= FACING;
-					Flies[i].State ^= FACING;
+					Flies[i].RebirthTimer = FLY_ALIVE_LEFT;
 				}
 				Flies[i].y = FLYY;
-				Flies[i].State |= ACTIVE;
-				FlySide	= (FlySide + 1) & 1;
+				GameFlags ^= GF_FLY_SIDE;
 			}else
 				continue;
 		}
 
 		uint16_t rnd = (uint16_t)((prng())&1023);
 //		Flies[i].FlyTime++;
-		if(!(Flies[i].State & FACING)){
-			if((uint16_t)(rnd > 1021))
-				Flies[i].State |= FACING;
-			else{
-				Flies[i].x--;
-				if(SCREENLEFT == Flies[i].x){
-					Flies[i].RebirthTimer = (rnd%140)+20;//kill fly
-					continue;
-				}
-			}
+		if(rnd > 1021){
+			Flies[i].RebirthTimer ^= FLY_ALIVE_RIGHT;
 		}else{
-			if((uint16_t)(rnd > 1021)){
-				Flies[i].State ^= FACING;
-			}else{
+			uint8_t edge;
+			if(FF_FLY_FACING(i)){
 				Flies[i].x++;
-				if(SCREENRIGHT-8 == Flies[i].x){
-					Flies[i].RebirthTimer = (rnd%140)+20;//kill fly
-					continue;
-				}
+				edge = SCREENRIGHT-8;
+			}else{
+				Flies[i].x--;
+				edge = SCREENLEFT;
+			}
+			if(Flies[i].x == edge){
+				Flies[i].RebirthTimer = (rnd%140)+20;//kill fly
+				continue;
 			}
 		}
 		if(Flies[i].y < FLYY-FLYRANGE)
@@ -531,26 +701,39 @@ inline void ResetLogic(){
 		Frogs[i].x					= (!i)?FROG1X:FROG2X;
 		Frogs[i].y					= FROGY;
 		(Frogs[i].State 			= (SITTING|((!i)*FACING)));
-		Frogs[i].AirTime			= 0;
 		Frogs[i].TongueTime			= 0;
 		Frogs[i].AIState			= AI_SIT;
 		Frogs[i].Wait				= 0;
 		Frogs[i].BlinkTime			= prng();
 		Frogs[i].InvincibleTimer 	= 0;
 	}
-	FlyCount = 3;
+	GameFlags &= (uint8_t)~GF_FLY4; /* start each round with three flies */
 	for(uint8_t i=0;i<MAXFLIES;i++){
-		Flies[i].State = 0;
-		if(i<FlyCount){
-			Flies[i].State |= ACTIVE;
+		Flies[i].RebirthTimer = FLY_INACTIVE;
+		if(i<3)
 			Flies[i].RebirthTimer = prng()%60;
-		}
 	}
 
 }
 
+#if RAM_TILE_PROFILE
+extern uint8_t free_tile_index;
+static uint8_t RamTilePeak;
+#endif
+
 void VsyncRoutine(){
-	UpdatePads();
+#if RAM_TILE_PROFILE
+	/* Post-VSync runs after Mode 3 ProcessSprites(), so free_tile_index is the
+	 * number of RAM tiles consumed by the just-composited frame. */
+	if(free_tile_index > RamTilePeak)
+		RamTilePeak = free_tile_index;
+	*debug_port1 = free_tile_index;
+	*debug_port2 = RamTilePeak;
+#endif
+	/* Keep the post-VSync ISR path lightweight. Network gameplay owns
+	 * JoyVal/OldJoyVal and pumps/parses UART in foreground GameLoop code. */
+	if(!FF_UZENET() || FF_IN_GUI())
+		UpdatePads();
 }
 
 
@@ -567,24 +750,37 @@ void main(){
 #endif
 
 	DDRC = 0;
-	MusicOn = 1;
-	SoundsOn = 1;
+	UzeNet_Init();
+	GameFlags |= (GF_MUSIC_ON | GF_SOUNDS_ON);
 	InitMusicPlayer(patches);
-	SetTileTable(TitleTiles);
-	SetSpritesTileTable(SpriteTiles);
+	SetTileTable(TitleTilesOpt);
+	SetSpritesTileTable(SpriteTilesOpt);
 	SetMasterVolume(255);
 	seedprng(0xDEADUL);
 	SetUserPostVsyncCallback(&VsyncRoutine);
-	Intro();
+	GameFlags |= GF_IN_GUI;
+	while(!Intro()){UzeNet_Pump();WaitVsync(1);}
 
 	while(1){
 		TitleScreen();
+		bool networkGame = FF_UZENET();
+		if(networkGame)UzeNetNames();
 		GameLoop();
+		if(networkGame && !UzeNet_HasError())UzeNet_EndRound();
 #if false
 		DrawBestGeneration();//ai evolution
 #else
-		GameOver();
-		HighScoreScreen();
+		if(networkGame && UzeNet_HasError()){
+			UzeNetErrorScreen();
+			UzeNet_Stop();
+			FF_DEMO_CLEAR();
+			continue;
+		}
+		if(networkGame){
+			/* END has retired the match; reset the module to saved AT/TCP mode. */
+			UzeNet_Stop();
+			FF_DEMO_CLEAR();
+		}else{GameOver();HighScoreScreen();}
 #endif
 	}
 
@@ -592,27 +788,27 @@ void main(){
 
 uint8_t EEPromScore(uint8_t slot, bool direction, uint8_t *dat, uint8_t mag){
 
-	struct EepromBlockStruct ebs;
-	ebs.id = FF_EEPROM_ID;
+	struct EepromBlockStruct *ebs = (struct EepromBlockStruct *)GUI_SCRATCH_BASE;
+	ebs->id = FF_EEPROM_ID;
 
-	if(EepromReadBlock(ebs.id, &ebs)){//doesn't exist, try to make it
+	if(EepromReadBlock(ebs->id, ebs)){//doesn't exist, try to make it
 		for(uint8_t i=0;i<30;i++)
-			ebs.data[i] = pgm_read_byte(&EEPROMdefault[i]);
+			ebs->data[i] = pgm_read_byte(&EEPROMdefault[i]);
 
-		EepromWriteBlock(&ebs);
+		EepromWriteBlock(ebs);
 	}
 //return;
-	if(EepromReadBlock(ebs.id, &ebs) == 0){//it exists
+	if(EepromReadBlock(ebs->id, ebs) == 0){//it exists
 		if(!direction){//read
 			for(uint8_t i=0;i<6;i++)
-				dat[i] = ebs.data[(slot*6)+i];
+				dat[i] = ebs->data[(slot*6)+i];
 			return slot;
 		}else{//write
 			for(uint8_t i=0;i<5;i++)
-				ebs.data[(slot*6)+i] = dat[i];
+				ebs->data[(slot*6)+i] = dat[i];
 
-			ebs.data[(slot*6)+5] = mag;//score magnitude
-			EepromWriteBlock(&ebs);
+			ebs->data[(slot*6)+5] = mag;//score magnitude
+			EepromWriteBlock(ebs);
 		}
 	}else if(!direction){
 		dat[0] = 'E';
@@ -633,19 +829,19 @@ inline void UpdatePads(){
 	OldJoyVal[0] = JoyVal[0];
 	OldJoyVal[1] = JoyVal[1];
 
-	if(!InGui && Demo && (ReadJoypad(0) || ReadJoypad(1))){
-		Demo = 255;
+	if(!FF_IN_GUI() && FF_DEMO() && (FFInput_Read(0) || FFInput_Read(1))){
+		FF_DEMO_STOP();
 		return;
 	}
 
-	if(Demo && !InGui)
+	if(FF_DEMO() && !FF_IN_GUI())
 		JoyVal[0] = ProcessAI(0);
 	else
-		JoyVal[0] = ReadJoypad(0);
+		JoyVal[0] = FF_IN_GUI() ? FFInput_ReadUI(0) : FFInput_Read(0);
 
-	if((Demo || Players == 1) && !InGui)
+	if((FF_DEMO() || !FF_TWO_PLAYER()) && !FF_IN_GUI())
 		JoyVal[1] = ProcessAI(1);
 	else
-		JoyVal[1] = ReadJoypad(1);
+		JoyVal[1] = FF_IN_GUI() ? FFInput_ReadUI(1) : FFInput_Read(1);
 
 }

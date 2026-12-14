@@ -4,3 +4,4 @@
 #include "compfont.inc"
 #include "highscore.inc"
 #include "frametable.inc"
+#include "optimized.inc"

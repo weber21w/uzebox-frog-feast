@@ -32,7 +32,7 @@ uint16_t AIStun(uint8_t i){
 		Frogs[i].AIState = AI_SIT;
 	else */
 	Frogs[i].AITarget = 0;
-	if((prng()&15) > 11)
+	if((prng()&12) == 12)
 		return BTN_B;
 	else
 		return 0;
@@ -86,41 +86,38 @@ uint16_t AIJump(uint8_t i){
 
 //	StartY	= Frogs[i].y - pgm_read_byte(&JumpWave[Frogs[i].JumpTime]) + 2;
 
-	uint8_t x1,y1,rnd0,rnd1;
-	uint16_t natural_direction;
-	rnd0 = prng()&1;//7;
-	rnd1 = prng()&1;//7;
-	if((Frogs[i].State & FACING)){
-		natural_direction = BTN_RIGHT;
-		x1 = ((Frogs[i].x+16)-rnd0)+rnd1;
-	}else{
-		natural_direction = BTN_LEFT;
-		x1 = ((Frogs[i].x-16)-rnd0)+rnd1;
-	}
-	//y1 = (Frogs[i].y- pgm_read_byte(&JumpWave[Frogs[i].JumpTime]))+2;
-	y1 = ((Frogs[i].y+4)+1)-1;//rnd0)-rnd1;
+	/* These two PRNG calls existed in the original AI for dead target jitter.
+	 * Keep the call count/position, but use the entropy for a small human-like
+	 * tongue reaction delay instead of throwing it away. */
+	uint8_t reaction = (uint8_t)(prng() ^ prng());
+	uint16_t natural_direction = (Frogs[i].State & FACING) ? BTN_RIGHT : BTN_LEFT;
 
-	if(!(Frogs[i].State & TONGUEING)){
+	/* Wait is the post-tongue cooldown.  Holding LICK through it prevents the
+	 * edge-triggered tongue code from seeing a fresh press when Wait expires. */
+	if(!(Frogs[i].State & TONGUEING) && !Frogs[i].Wait){
 		for(uint8_t j=0;j<MAXFLIES;j++){
-			if(!(Flies[j].State & ACTIVE) || Flies[j].RebirthTimer)
+			if(!FF_FLY_ACTIVE(j) || !FF_FLY_ALIVE(j))
 				continue;
 
 
-			uint8_t w = (11+2)+(Cheats[i]*24);//pgm_read_byte(&TongueLength[Frogs[i].TongueTime >> 1])+(Cheats[i]*24);
+			uint8_t w = (11+2)+(FF_CHEAT(i)*24);//pgm_read_byte(&TongueLength[Frogs[i].TongueTime >> 1])+(FF_CHEAT(i)*24);
 			int16_t x1 = (int16_t)((Frogs[i].State & FACING)?(Frogs[i].x+16):(Frogs[i].x-w));
 			if(	(Frogs[i].y+(6+2) < Flies[j].y) ||
 				(Frogs[i].y+(4-2) > Flies[j].y+(8+2)) ||
 				(x1 > Flies[j].x+(8+2)) ||
 				(x1+w < Flies[j].x))
 				continue;
-		return (LICK_BUTTON|JUMP_BUTTON|natural_direction);
+			/* Usually react immediately, occasionally take one more frame. */
+			if(reaction & 3)
+				return (LICK_BUTTON|JUMP_BUTTON|natural_direction);
+			break;
 		}
 	}
 //see if we are in the kill zone and close to a fly that we should steer towards
 		uint8_t steer_weight[2] = {0,0};//prng()&1,prng()&1};
 		if(Frogs[i].y < KILLHEIGHT){
 			for(uint8_t j=0;j<MAXFLIES;j++){
-				if(!(Flies[j].State & ACTIVE) || Flies[j].RebirthTimer)
+				if(!FF_FLY_ACTIVE(j) || !FF_FLY_ALIVE(j))
 					continue;
 
 				if(Frogs[i].State & FACING){//we are moving right, favor flies in front of us or very close behind(since we can't steer back much)
@@ -211,37 +208,45 @@ uint16_t AICenter(uint8_t i){
 
 	}
 
-	if((Frogs[i].State & HOPPING))
+	if(Frogs[i].State & HOPPING)
 		return 0;
-	else if(AIFlyInJumpRange(i) > 1){
+	/* One worthwhile fly is enough to abandon repositioning. */
+	if(AIFlyInJumpRange(i)){
 		Frogs[i].AIState	= AI_JUMP;
 		Frogs[i].AITarget = 0;
-		return 0;//JUMP_BUTTON;
-	}else{
-		uint8_t dist = prng()&5;
-		uint8_t t;
-		if((Frogs[i].AITarget < Frogs[i].x) && ((t = Frogs[i].x-Frogs[i].AITarget) > dist)){//need to move left
-			if(t > 16){//faster to jump?
-				if((OldJoyVal[i] & JUMP_BUTTON) && Frogs[i].y < FROGY-34)
-					return 0;//let go of jump so we can jump next tick
-				else if(!(Frogs[i].State & (FALLING|JUMPING)) && !(Frogs[i].State & FACING))//on ground and facing right direction?
-					return (JUMP_BUTTON|BTN_LEFT);
-				else
-					return BTN_LEFT;
-			}else
-				return BTN_LEFT;
-		}else if((Frogs[i].AITarget > Frogs[i].x) && ((t = Frogs[i].AITarget-Frogs[i].x) > dist)){//need to move right
-			if(t > 16){//faster to jump?
-				if(OldJoyVal[i] & JUMP_BUTTON && Frogs[i].y < FROGY-14)
-					return 0;//let go of jump so we can jump next tick
-				if(!(Frogs[i].State & (FALLING|JUMPING)) && (Frogs[i].State & FACING))//on ground and facing right direction?
-					return (JUMP_BUTTON|BTN_RIGHT);
-				else
-					return BTN_RIGHT;
-			}else
-				return BTN_RIGHT;
-		}
+		return 0;
 	}
+
+	uint8_t dist = prng()&5;
+	uint8_t t;
+	uint16_t direction;
+	uint8_t facing_target;
+	if(Frogs[i].AITarget < Frogs[i].x){
+		t = Frogs[i].x-Frogs[i].AITarget;
+		direction = BTN_LEFT;
+		facing_target = !(Frogs[i].State & FACING);
+	}else{
+		t = Frogs[i].AITarget-Frogs[i].x;
+		direction = BTN_RIGHT;
+		facing_target = (Frogs[i].State & FACING) != 0;
+	}
+
+	if(t > dist){
+		if(t > 16){//faster to jump?
+			if(Frogs[i].State & JUMPING){
+				/* Hold a real reposition jump until a common height in either
+				 * direction. Once released, JUMPQUIT prevents a re-press from
+				 * becoming an unintended double jump. */
+				if((Frogs[i].State & JUMPQUIT) || Frogs[i].y < FROGY-34)
+					return direction;
+				return JUMP_BUTTON|direction;
+			}
+			if(!(Frogs[i].State & FALLING) && facing_target)
+				return JUMP_BUTTON|direction;
+		}
+		return direction;
+	}
+
 	Frogs[i].AIState	= AI_SIT;
 	Frogs[i].AITarget = 0;
 	return AICheckFacing(i);
@@ -264,7 +269,13 @@ uint16_t AISwimTowardsPad(uint8_t i){
 uint16_t AISwim(uint8_t i){
 	Frogs[i].AITarget = 0;
 	if((Frogs[i].State & SWIMMING)){
-		return AISwimTowardsPad(i);
+		uint16_t joy = AISwimTowardsPad(i);
+		/* Humans tend to tap a button while swimming.  Use the already
+		 * randomized blink timer as a free cadence source and only generate
+		 * fresh edges, so this cannot turn into a permanently-held button. */
+		if(!(OldJoyVal[i] & (LICK_BUTTON|JUMP_BUTTON)) && !(Frogs[i].BlinkTime & 3))
+			joy |= JUMP_BUTTON;
+		return joy;
 	}else{
 		uint8_t rnd	= prng()%100;
 		if(rnd < 60)
@@ -296,54 +307,37 @@ uint16_t AILand(uint8_t i){
 }
 */
 uint8_t AIFlyInJumpRange(uint8_t i){
-	uint8_t	Difference1;
-	uint8_t	Difference2;
-	uint8_t	Value;
 	uint8_t NumFlies = 0;
+	uint8_t frogFacing = (Frogs[i].State & FACING) != 0;
 
-	/* Check if in jumping range of fly (considering facing direction) */
+	/* The old AI required one exact X distance.  Give it a four-pixel
+	 * opportunity window, but use BlinkTime to hesitate on one of every four
+	 * candidate frames.  This is less frame-perfect without adding AI state. */
 	for(uint8_t j=0;j<MAXFLIES;j++){
-		if(!(Flies[j].State & ACTIVE) || Flies[j].RebirthTimer)
+		if(!FF_FLY_ACTIVE(j) || !FF_FLY_ALIVE(j))
 			continue;
-		/*if(Frogs[1].Score > Frogs[0].Score){
-			Difference1	= Frogs[1].Score - Frogs[0].Score;
-			if(Difference1 < 3)
-				Value	= 2;
-			else{
-				if(Difference1 > 6)
-					Difference1	=- 6;
-				Value		= prng()%(Difference1 + 2);
-			}
-		}else*/
-			Value		= 2;//prng()&3;
 
-		Difference1	= Frogs[i].x - Flies[j].x;
-		Difference2	= Flies[j].x - Frogs[i].x;
+		uint8_t flyFacing = FF_FLY_FACING(j);
+		uint8_t difference = frogFacing ?
+			(uint8_t)(Flies[j].x - Frogs[i].x) :
+			(uint8_t)(Frogs[i].x - Flies[j].x);
+		uint8_t target = (frogFacing != flyFacing) ? (JUMPTOWARDS + 1) : (JUMPAWAY + 1);
 
-		if(!(Frogs[i].State & FACING)){
-			if(!(Flies[j].State & FACING) && (Difference1 > JUMPAWAY) && (Difference1 < JUMPAWAY + Value))
-				NumFlies++;
-			else if((Flies[j].State & FACING) && (Difference1 > JUMPTOWARDS) && (Difference1 < JUMPTOWARDS + Value))
-				NumFlies++;
-		}else{
-			if((Flies[j].State & FACING) && (Difference2 > JUMPAWAY) && (Difference2 < JUMPAWAY + Value))
-				NumFlies++;
-			else if(!(Flies[j].State & FACING) && (Difference2 > JUMPTOWARDS) && (Difference2 < JUMPTOWARDS + Value))
-				NumFlies++;
-		}
+		if((uint8_t)(difference-(target-2)) < 4 && ((Frogs[i].BlinkTime+j) & 3))
+			NumFlies++;
 	}
-	return	NumFlies;
+	return NumFlies;
 }
 
 
 uint8_t AIFliesInKillZone(uint8_t i){
-	if((Frogs[i].State & FALLING) && (FROGY > KILLHEIGHT))//we wont be catching any more flies this jump
+	if((Frogs[i].State & FALLING) && (Frogs[i].y > KILLHEIGHT))//we wont be catching any more flies this jump
 		return 0;
 	uint8_t NumFlies = 0;
 	uint8_t left_edge = KILLZONELEFT;
 	uint8_t right_edge = KILLZONERIGHT;
 	for(uint8_t j=0;j<MAXFLIES;j++){
-		if(!(Flies[j].State & ACTIVE) || Flies[j].RebirthTimer)
+		if(!FF_FLY_ACTIVE(j) || !FF_FLY_ALIVE(j))
 			continue;
 		if(Flies[j].x > left_edge && Flies[j].x < right_edge){
 			if(Frogs[i].State & FACING){
@@ -359,9 +353,9 @@ uint8_t AIFliesInKillZone(uint8_t i){
 }
 
 uint16_t AICheckFacing(uint8_t i){
-	if(!(Frogs[i].State & FACING) && Frogs[i].x < SCREENLEFT+(SCREENRIGHT - SCREENLEFT) / 2 && Frogs[i].x < LEFTEDGE +(MIDDLELEFT - LEFTEDGE) / 2)
+	if(!(Frogs[i].State & FACING) && Frogs[i].x < LEFTEDGE +(MIDDLELEFT - LEFTEDGE) / 2)
 		return BTN_RIGHT;
-	else if((Frogs[i].State & FACING) && Frogs[i].x > SCREENLEFT +(SCREENRIGHT - SCREENLEFT) / 2 && Frogs[i].x > MIDDLERIGHT +(RIGHTEDGE - MIDDLERIGHT) / 2)
+	if((Frogs[i].State & FACING) && Frogs[i].x > MIDDLERIGHT +(RIGHTEDGE - MIDDLERIGHT) / 2)
 		return BTN_LEFT;
 	return 0;
 }

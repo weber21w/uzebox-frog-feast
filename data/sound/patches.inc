@@ -513,20 +513,12 @@ const struct PatchStruct patches[] PROGMEM = {
 {0,NULL,TitleInstrument0,0,0},
 {0,NULL,TitleInstrument1,0,0},
 {0,NULL,TitleInstrument2,0,0},
-{0,NULL,TitleInstrument3,0,0},
+/* Slot 13 is unused by aetitle.mid. Keep the index so drum patches 14-17 stay identical. */
+{0,NULL,TitleInstrument2,0,0},
 {0,NULL,TitleDrum0,0,0},
 {0,NULL,TitleDrum1,0,0},
 {0,NULL,TitleDrum2,0,0},
 {0,NULL,TitleDrum3,0,0},
-
-{0,NULL,StageInstrument0,0,0},
-{0,NULL,StageInstrument1,0,0},
-{0,NULL,StageInstrument2,0,0},
-{0,NULL,StageInstrument3,0,0},
-{0,NULL,StageDrum0,0,0},
-{0,NULL,StageDrum1,0,0},
-{0,NULL,StageDrum2,0,0},
-{0,NULL,StageDrum3,0,0},
 };
 
 
