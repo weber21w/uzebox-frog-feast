@@ -120,6 +120,7 @@ static inline bool UzeNetLobby(){
 			return true;
 
 		if(UzeNet_CanCancel() && (JoyVal[0] & BTN_B) && !(OldJoyVal[0] & BTN_B)){
+			rtl_Print(3,SCREEN_TILES_V-6,PSTR("CANCELING"));
 			UzeNet_Stop();
 			return false;
 		}
@@ -179,8 +180,11 @@ void __attribute__((noinline)) TitleScreen(){
 	uint8_t cursorpos;
 	uint16_t idleticks;
 	uint8_t codepos[2]={0,0};
-	Frogs[0].y = ((SCREEN_TILES_V-12)*8);
 TITLETOP:
+	/* START borrows frog storage, including Y and the blink counter. Reset
+	 * both on every title entry; an odd Y oscillates around an even target. */
+	Frogs[0].y = ((SCREEN_TILES_V-12)*8);
+	Frogs[0].BlinkTime = 0;
 	rtl_RamifyFont(TITLE_FONT_RAM_START,titlecharmap,0xD0,0xFF);
 
 	OldJoyVal[0] = OldJoyVal[1] = JoyVal[0] = JoyVal[1] = (uint16_t)(BTN_UP|BTN_DOWN|BTN_A|BTN_B|BTN_START|BTN_SELECT);//don't auto trigger something after skipping a demo

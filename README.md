@@ -30,6 +30,10 @@ provisioning, and SPI RAM. Both consoles must use the identical ROM. Select
 Each player independently selects Continue or Quit at the end of an online round.
 Local play does not require SPI RAM or a network connection.
 
+Canceling matchmaking immediately displays **CANCELING** while the bounded
+connection cleanup completes. Returning to the title resets the cursor frog
+position and blink timer, including storage borrowed by the network handshake.
+
 ## Build from source
 
 The required kernel, AVR network client, and asset/packaging tool sources are
@@ -42,7 +46,7 @@ make -C default -j2
 ```
 
 The result is `default/FRGFEAST.uze`. AVR-GCC **5.4.0** is the tested compiler;
-the default network build uses **61,436 of 61,440 application flash bytes** and
+the default network build uses **61,440 of 61,440 application flash bytes** and
 **3,871 static SRAM bytes**. Larger builds are rejected before packaging.
 LTO is disabled because this compiler produces problematic links with this kernel.
 

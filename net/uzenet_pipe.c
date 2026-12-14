@@ -92,7 +92,6 @@ void UzeNet_Stop(void){
     }
     InitUartRxBuffer();InitUartTxBuffer();
 }
-bool UzeNet_CanCancel(void){return true;}
 bool UzeNet_HasError(void){return net.phase==NET_FAILED;}
 bool UzeNet_HasRepair(void){return net.phase==NET_REPAIR || frog_replaying;}
 bool __attribute__((noinline)) UzeNet_MatchStarted(void){return net.phase==NET_ROOM && Idle();}

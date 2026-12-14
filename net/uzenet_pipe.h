@@ -25,7 +25,7 @@ void UzeNet_Stop(void);
 void UzeNet_Update(void);
 void UzeNet_Pump(void);
 void UzeNet_ForceError(void);
-bool UzeNet_CanCancel(void);
+static inline bool UzeNet_CanCancel(void){return true;}
 bool UzeNet_HasError(void);
 bool UzeNet_HasRepair(void);
 bool UzeNet_MatchStarted(void);
