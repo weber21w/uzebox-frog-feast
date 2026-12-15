@@ -211,7 +211,7 @@ TITLETOP:
 		__asm__ __volatile__(".global frog_title_ready\nfrog_title_ready:\nnop" ::: "memory");
 
 		while(1){
-			prng();
+			CosmeticRandom();
 			Frogs[0].State = 1;
 #if WITH_UZENET
 			Frogs[1].y = ((SCREEN_TILES_V-8)*8)+(cursorpos*16);
@@ -233,7 +233,7 @@ TITLETOP:
 
 			spritecount = 0;
 			if(!Frogs[0].BlinkTime)
-				Frogs[0].BlinkTime = (40)+(prng()&0xA0);
+				Frogs[0].BlinkTime = (40)+(CosmeticRandom()&0xA0);
 			else
 				Frogs[0].BlinkTime--;
 			DrawSpriteFrame(STARTX,Frogs[0].y,0+((Frogs[0].BlinkTime<4)*3)+(Frogs[0].State)+16);
@@ -386,7 +386,7 @@ void __attribute__((noinline)) HighScoreScreen(){
 
 	uint16_t Delay = 0;
 	while(1){
-		prng();
+		CosmeticRandom();
 		WaitVsync(1);//pads updated in VsyncRoutine
 	//	for(uint8_t i=0;i<2;i++){
 			if((JoyVal[0] && !(OldJoyVal[0])) || (JoyVal[1] && !(OldJoyVal[1]))){

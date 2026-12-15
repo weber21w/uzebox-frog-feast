@@ -185,10 +185,19 @@ inline void seedprng(uint16_t seed){
 uint16_t prng(){
 	uint16_t state = prng_state;
 	uint8_t taps = (uint8_t)state;
-	uint8_t bit = (uint8_t)((taps ^ (taps >> 2) ^ (taps >> 3) ^ (taps >> 5)) & 1);
+	taps ^= taps >> 3;
+	uint8_t bit = (uint8_t)((taps ^ (taps >> 2)) & 1);
 	state = (uint16_t)((state >> 1) | ((uint16_t)bit << 15));
 	prng_state = state;
 	return state;
+}
+
+/* Sound/menu variation never consumes the checkpointed gameplay stream.
+ * This maximal-period 8-bit Galois LFSR is deliberately outside FrogState. */
+static uint8_t cosmetic_rng=0xa7;
+uint8_t CosmeticRandom(void){
+    cosmetic_rng=(cosmetic_rng>>1)^((uint8_t)-(cosmetic_rng&1u)&0xb8u);
+    return cosmetic_rng;
 }
 
 

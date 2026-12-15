@@ -238,6 +238,12 @@ void UzeNet_ResumeRound(void){
 }
 void UzeNet_QueueInput(uint16_t input){
     if(net.phase==NET_NEXT && Idle()){
+        /* X/B and R/L have identical effects in every network game/menu
+         * state. Select alone does nothing; preserve the complete quit chord.
+         * Canonicalize before prediction, not against delayed local state. */
+        if(input&BTN_X)input=(input&~BTN_X)|BTN_B;
+        if(input&BTN_SR)input=(input&~BTN_SR)|BTN_SL;
+        if(!(input&BTN_START))input&=~BTN_SELECT;
         net.request[2]=UM_EXCHANGE;
         net.request[3]=(uint8_t)input;net.request[4]=input>>8;
         Request(NET_WAIT,2);UzeNet_Pump();

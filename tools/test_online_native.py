@@ -36,7 +36,7 @@ def build(emulator, work):
         p = line.split()
         if len(p) >= 3:
             symbols[p[-1]] = int(p[0], 16)
-    addresses = {'NET': 'net', 'GAME': 'game', 'REPLAY': 'frog_replaying'}
+    addresses = {'NET': 'net', 'GAME': 'game', 'REPLAY': 'frog_replaying', 'COSMETIC': 'cosmetic_rng'}
     # CUzeBox stores SRAM by the low 12 address bits; AVR's top SRAM page
     # (0x1000..0x10ff) wraps to offsets 0..255 in that host array.
     defines = [f'-DFROG_{key}_ADDR={symbols[name]&4095}' for key, name in addresses.items()]
@@ -84,6 +84,8 @@ def main():
     parser.add_argument('--quit-after', type=int, default=700, help='Zero plays the full round')
     parser.add_argument('--skew', action='store_true', help='Pause peer 2 to force prediction/repair')
     parser.add_argument('--output', type=Path)
+    parser.add_argument('--cosmetic-skew', action='store_true', help='Use different cosmetic RNG seeds and sound preferences on the two consoles')
+    parser.add_argument('--alias-noise', action='store_true', help='Hold lick while varying equivalent B/X and unused Select inputs')
     parser.add_argument('--round-flow', choices=('continue', 'quit'), help='Seed a short qualifying round to verify local name entry before rematch voting')
     args = parser.parse_args()
     assert args.quit_after == 0 or args.quit_after >= 100
@@ -127,6 +129,8 @@ def main():
                                FROG_KEY=str(private), FROG_PORT=str(port),
                                FROG_OUTPUT=str(output),
                                FROG_ROUND_FLOW=args.round_flow or '',
+                               FROG_ALIAS_NOISE=str(int(args.alias_noise)),
+                               FROG_COSMETIC_SKEW=str((i+1)*int(args.cosmetic_skew)),
                                FROG_QUIT_AFTER=str(args.quit_after), FROG_SKEW=str(int(args.skew)))
                     procs.append(subprocess.Popen([str(exe), str(rom), str(i), str(output/f'peer-{i}.checkpoints')],
                                                   stdout=log, stderr=subprocess.STDOUT, env=env, cwd=work))
@@ -153,7 +157,7 @@ def main():
         for frame in shared:
             assert snapshots[0][frame] == snapshots[1][frame], ('Confirmed desync', frame)
         assert snapshots[0][shared[-1]][-2:] != '00', 'No confirmed terminal state'
-        if args.skew:
+        if args.skew and not args.alias_noise:
             assert sum(int(s['restores']) for s in summaries) > 0, 'No rollback exercised'
             assert sum(int(s['replays']) for s in summaries) > 0
         if not args.quit_after:
@@ -164,7 +168,7 @@ def main():
                 assert int(s['rematched']) == (args.round_flow=='continue'), s
         report = dict(passed=True, rom_sha256=digest, package_bytes=rom.stat().st_size,
                       matched_checkpoints=len(shared), last_confirmed_frame=shared[-1],
-                      full_round=not args.quit_after and not args.round_flow, round_flow=args.round_flow, skew=args.skew, peers=summaries,
+                      full_round=not args.quit_after and not args.round_flow, round_flow=args.round_flow, skew=args.skew, alias_noise=args.alias_noise, cosmetic_skew=args.cosmetic_skew, peers=summaries,
                       fixture='Bone Shakers TLS provisioning; actual AVR/UART-v4 endpoint/SPI RAM/Room UDP',
                       identity='Room test authorization hook; temporary mutual TLS certificates',
                       physical_hardware_tested=False, public_server_tested=False)

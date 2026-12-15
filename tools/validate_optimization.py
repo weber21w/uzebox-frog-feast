@@ -31,7 +31,8 @@ def old_prng(state: int) -> int:
 
 def new_prng(state: int) -> int:
     taps = state & 0xFF
-    bit = (taps ^ (taps >> 2) ^ (taps >> 3) ^ (taps >> 5)) & 1
+    taps ^= taps >> 3
+    bit = (taps ^ (taps >> 2)) & 1
     return ((state >> 1) | (bit << 15)) & 0xFFFF
 
 

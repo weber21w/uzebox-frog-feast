@@ -129,7 +129,35 @@ static void complete(void){
         reply(UM_OK,0,0);
     }
 }
+static unsigned effects(uint16_t word){
+    /* Every input predicate used by the online simulation and round menu.
+     * Preserving these for old AND new words also preserves button edges. */
+    const uint16_t masks[]={BTN_UP|BTN_A|BTN_Y, BTN_B|BTN_X|BTN_SL|BTN_SR,
+        BTN_A|BTN_B|BTN_X|BTN_Y, BTN_LEFT, BTN_RIGHT, BTN_DOWN,
+        BTN_UP, BTN_A, BTN_START};
+    unsigned result=0;
+    for(unsigned i=0;i<sizeof masks/sizeof masks[0];i++)result|=!!(word&masks[i])<<i;
+    return result|(((word&(BTN_START|BTN_SELECT))==(BTN_START|BTN_SELECT))<<9);
+}
+static uint16_t normalize(uint16_t input){
+    memset(&net,0,sizeof net);rh=rt=0;quota=0;
+    net.phase=NET_NEXT;net.serial.phase=UM_READY;
+    UzeNet_QueueInput(input);
+    assert(net.request[2]==UM_EXCHANGE);
+    return net.request[3]|((uint16_t)net.request[4]<<8);
+}
 int main(void){
+    unsigned reduced=0;
+    for(unsigned input=0;input<65536;input++){
+        uint16_t canonical=normalize(input);
+        assert(effects(input)==effects(canonical));
+        assert(normalize(canonical)==canonical);
+        reduced+=canonical!=input;
+    }
+    assert(reduced==53248);
+    printf("Canonical controls: all 65536 words preserve gameplay/menu predicates; %u aliases removed\n",reduced);
+    memset(&net,0,sizeof net);rh=rt=0;quota=255;
+
     /* Every possible old/new in-flight burst around an interrupted resume.
      * Each burst is bounded by 13 ESP tail bytes plus 2 hardware bytes. */
     for(uint8_t before=0;before<=15;before++)for(uint8_t after=0;after<=15;after++){

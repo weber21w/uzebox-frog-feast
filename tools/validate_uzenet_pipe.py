@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the real FrogFeast UART v4 policy and shared portable codec."""
 import os
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -27,6 +28,11 @@ extern uint8_t UCSR0B,UCSR0A,UBRR0H,UBRR0L,UCSR0C,PORTD,DDRD,SREG;
         (td / "avr/pgmspace.h").write_text('#define PROGMEM\n#define memcpy_P memcpy\n')
         (td / "uzebox.h").write_text('#include <stdint.h>\nuint16_t GetVsyncCounter(void);\nvoid WaitVsync(int n);\nvoid SetSpriteVisibility(int visible);\n')
         (td / "network_compat.h").write_text('#define FF_NET_COMPAT_BYTES 1,2,3,4\n')
+        # Use the cartridge's actual SNES bit assignments in the host kernel stub.
+        defines = (ROOT / "vendor/kernel/defines.h").read_text()
+        buttons = dict(re.findall(r"#define\s+(BTN_\w+)\s+(\d+)", defines.split("#elif JOYSTICK == TYPE_NES")[0]))
+        with (td / "uzebox.h").open('a') as header:
+            header.write(''.join(f'#define {key} {value}\n' for key, value in buttons.items()))
         exe = td / "test"
         for blank in (0,1):
             subprocess.run([os.environ.get("HOST_CC", "cc"), "-std=c99", "-Wall", "-Wextra", "-Werror",

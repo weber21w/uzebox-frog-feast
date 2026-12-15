@@ -286,7 +286,7 @@ void UpdateFrogs(){
 					(Frogs[!i].x+14 < Frogs[i].x) ||
 					(Frogs[!i].y+8 > Frogs[i].y)  ||
 					(Frogs[!i].y+16 < Frogs[i].y))){//got hit by the other frog
-							FFTriggerPCM(SFX_FROG,30+(prng()%3),200);
+							FFTriggerPCM(SFX_FROG,30+(CosmeticRandom()%3),200);
 						if(Frogs[i].State & (STUNNED|SWIMMING)){//do nothing
 
 						}else if(Frogs[i].y < FROGY-24){//we are in the air, we don't get stunned, but we do fall downwards. We keep x momentum but lose all steering this jump
@@ -319,7 +319,8 @@ void UpdateFrogs(){
 				Frogs[i].AIState = AI_SIT;
 				Frogs[i].State |= SITTING;
 			}else{
-				if((JoyVal[i] & (BTN_A|BTN_B|BTN_X|BTN_Y)) && !(OldJoyVal[i] & (BTN_A|BTN_B|BTN_X|BTN_Y)) && !(prng()&4)){
+				/* Sample this tick's gameplay entropy without input-dependent draws. */
+				if((JoyVal[i] & (BTN_A|BTN_B|BTN_X|BTN_Y)) && !(OldJoyVal[i] & (BTN_A|BTN_B|BTN_X|BTN_Y)) && !(prng_state&4)){
 					if(Frogs[i].Wait < 6)
 						Frogs[i].Wait = 0;
 					else
@@ -427,7 +428,7 @@ void UpdateFrogs(){
 				//Frogs[i].AIState = AI_JUMP;//AI_CENTER WILL SOMETIMES JUMP, SO AI HAS TO SET THIS ITSELF
 				Frogs[i].yVel = JUMPINITIALACCELERATION;
 				Frogs[i].xVel = JUMPINITIALXMOMENTUM;
-				FFTriggerPCM(SFX_FROG,23+(prng()%3),180);
+				FFTriggerPCM(SFX_FROG,23+(CosmeticRandom()%3),180);
 			}
 		}
 
@@ -589,7 +590,7 @@ void UpdateFrogs(){
 			if((!(Frogs[i].State & TONGUEING)) && (JoyVal[i] & LICK_BUTTON) && !(OldJoyVal[i] & LICK_BUTTON)){
 				Frogs[i].State |= TONGUEING;
 				Frogs[i].TongueTime = 0;
-				FFTriggerFx(SFX_TONGUE1+(prng()&1));
+				FFTriggerFx(SFX_TONGUE1+(CosmeticRandom()&1));
 			}
 		}
 
@@ -631,7 +632,8 @@ inline void CheckFlies(){
 				(x1 > Flies[j].x+8) ||
 				(x1+w < Flies[j].x))
 				continue;
-			Flies[j].RebirthTimer = (prng()%140)+20;//kill fly
+			/* Catching a fly must not shift any other fly's random stream. */
+			Flies[j].RebirthTimer = ((prng_state ^ j)%140)+20;//kill fly
 			Frogs[i].Chain++;
 			Frogs[i].Score += Frogs[i].Chain*2;
 			FFTriggerFx(SFX_GRAB1);
@@ -649,6 +651,8 @@ inline void UpdateFlies(){
 
 	uint8_t flyCount = FF_FLY_COUNT();
 	for(uint8_t i=0;i<MAXFLIES;i++){
+		/* Fixed draw schedule: catches never shift other slots' entropy. */
+		uint16_t rnd = prng() & 1023u;
 		if(!FF_FLY_ACTIVE(i)){
 			if(i == flyCount-1){//we want another fly for a while
 				Flies[i].RebirthTimer = 1;
@@ -661,7 +665,7 @@ inline void UpdateFlies(){
 					Flies[i].RebirthTimer = FLY_INACTIVE;
 					continue;
 				}
-				if(!FF_FLY_SIDE()){
+				if(rnd&1u){
 					Flies[i].x = SCREENLEFT;
 					Flies[i].RebirthTimer = FLY_ALIVE_RIGHT;
 				}else{
@@ -669,12 +673,10 @@ inline void UpdateFlies(){
 					Flies[i].RebirthTimer = FLY_ALIVE_LEFT;
 				}
 				Flies[i].y = FLYY;
-				GameFlags ^= GF_FLY_SIDE;
 			}else
 				continue;
 		}
 
-		uint16_t rnd = (uint16_t)((prng())&1023);
 //		Flies[i].FlyTime++;
 		if(rnd > 1021){
 			Flies[i].RebirthTimer ^= FLY_ALIVE_RIGHT;

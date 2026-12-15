@@ -99,7 +99,8 @@ NETWORK_OBJECTS =
 ifeq ($(WITH_UZENET),1)
 NETWORK_OBJECTS += uzenet_pipe.o un_minimal.o spiram.o
 endif
-OBJECTS = uzeboxVideoEngineCore.o uzeboxCore.o uzeboxSoundEngine.o uzeboxSoundEngineCore.o uzeboxVideoEngine.o frog_input.o $(NETWORK_OBJECTS) $(GAME).o 
+# Keep the wave-table alignment padding small; link order affects AVR relaxation.
+OBJECTS = uzeboxSoundEngineCore.o uzeboxVideoEngineCore.o uzeboxCore.o uzeboxSoundEngine.o uzeboxVideoEngine.o frog_input.o $(NETWORK_OBJECTS) $(GAME).o
 
 ## Objects explicitly added by the user
 LINKONLYOBJECTS = 
@@ -159,13 +160,15 @@ all: $(RESOURCES) $(TARGET) $(GAME).hex $(GAME).eep $(GAME).lss $(GAME).uze size
 #	$(UZEBIN_DIR)/gconvert ../data/tileset.xml
 
 ## Rebuild music resources: MIDI0 -> midiconv stream -> mconvert stream
-.PHONY: music graphics-assets recover-title-midi validate-optimization validate-uzenet validate-mouse ram-profile ram38 ram37 local uzenet
+.PHONY: music graphics-assets recover-title-midi validate-optimization validate-randomness validate-uzenet validate-mouse ram-profile ram38 ram37 local uzenet
 music: $(MUSIC_COMPRESSED)
 graphics-assets: $(OPT_GRAPHICS)
 recover-title-midi:
 	$(PYTHON) ../tools/recover_title_midi.py $(SOUND_DIR)/source/aetitle.midiconv-original.inc $(TITLE_MIDI)
 validate-optimization: $(OPT_GRAPHICS)
 	$(PYTHON) ../tools/validate_optimization.py
+validate-randomness:
+	$(PYTHON) ../tools/validate_randomness.py
 validate-uzenet:
 	$(PYTHON) ../tools/validate_uzenet_pipe.py
 .PHONY: validate-uzenet-uart
@@ -252,7 +255,7 @@ $(GAME).o: ../FRGFEAST.c ../net/uzenet_pipe.h ../input/frog_input.h $(OPT_GRAPHI
 	$(CC) $(INCLUDES) $(CFLAGS) -c  $<
 
 ##Link
-$(TARGET): $(OBJECTS)
+$(TARGET): $(OBJECTS) Makefile
 	 $(CC) $(LDFLAGS) $(OBJECTS) $(LINKONLYOBJECTS) $(LIBDIRS) $(LIBS) -o $(TARGET)
 
 %.hex: $(TARGET)

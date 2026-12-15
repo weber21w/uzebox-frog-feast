@@ -34,6 +34,19 @@ Canceling matchmaking immediately displays **CANCELING** while the bounded
 connection cleanup completes. Returning to the title resets the cursor frog
 position and blink timer, including storage borrowed by the network handshake.
 
+Sound variation and title/menu animation use a separate cosmetic RNG outside
+rollback snapshots. Gameplay keeps its checkpointed RNG; the in-game blink
+clock also stays there because the computer opponent uses it for decisions.
+Every fly slot consumes one random draw per tick, even while inactive. Catch
+cooldowns and spawn sides no longer consume draws or alternate a shared side
+flag, so catching one fly cannot change the other flies' random trajectories.
+
+Online controls normalize equivalent X/B and R/L inputs and remove Select when
+Start is absent before prediction. Real movement and attack corrections still
+replay the correction window. Distance alone does not make a correction safe to
+ignore: the opponent's own movement and button-edge history still need repair.
+Fly isolation prepares for narrower repairs without risking divergent scores.
+
 ## Build from source
 
 The required kernel, AVR network client, and asset/packaging tool sources are
@@ -46,8 +59,8 @@ make -C default -j2
 ```
 
 The result is `default/FRGFEAST.uze`. AVR-GCC **5.4.0** is the tested compiler;
-the default network build uses **61,440 of 61,440 application flash bytes** and
-**3,871 static SRAM bytes**. Larger builds are rejected before packaging.
+the default network build uses **61,322 of 61,440 application flash bytes** and
+**3,868 static SRAM bytes**. Larger builds are rejected before packaging.
 LTO is disabled because this compiler produces problematic links with this kernel.
 
 Useful variants:
@@ -65,7 +78,7 @@ visible during replay. Build configuration changes automatically rebuild objects
 ## Validate
 
 ```sh
-make -C default validate-uzenet validate-uzenet-uart validate-mouse validate-optimization validate-package
+make -C default validate-randomness validate-uzenet validate-uzenet-uart validate-mouse validate-optimization validate-package
 python3 tools/test_ui_emulator.py /path/to/cuzebox
 ```
 
@@ -80,6 +93,14 @@ Paired tests cover a full match plus qualifying score entry followed by Continue
 and Quit, with an 18-second name-entry delay on one console. See
 [postgame validation](validation/postgame-20261214.json). Earlier multiplayer
 measurements remain in [the original validation](validation/online-20261214.json).
+
+[RNG and input-filter validation](validation/randomness-20261214.json) records
+the current ROM's paired tests. The host checks exercise the actual C RNG/fly
+routines over 40,000 ticks and all 65,536 controller words. In a paired AVR
+alias-noise comparison, normalization reduced restores from 19 to 1 and replayed
+ticks from 23 to 2. This isolates equivalent-button noise; it does not measure
+an overall movement-latency improvement. Additional paired tests use different
+cosmetic seeds and sound preferences on each console.
 
 Run the paired test using the same directly provisioned TLS fixture as Bone
 Shakers, with actual AVR execution, SPI RAM, UART-v4 firmware endpoint, and a

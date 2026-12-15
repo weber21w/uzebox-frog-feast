@@ -30,6 +30,7 @@ static unsigned min_cycles=~0u,max_cycles,min_rows=~0u,max_rows;
 static FILE *checkpoints;
 static unsigned flow,flow_field,field_now,names,rematched,seeded;
 static const char *round_flow;
+static unsigned cosmetic_skew,cosmetic_seeded;
 static void stage(unsigned next){
     if(next!=flow){flow=next;flow_field=field_now;printf("flow=%u field=%u\n",flow,field_now);fflush(stdout);}
 }
@@ -79,6 +80,11 @@ static boole observe(auint pc){
     if(pc==FROG_TITLE_PC)title_seen=1;
     if(pc==FROG_RESTORE_PC)restores++;
     if(pc==FROG_END_PC)ending=1;
+    if(pc==FROG_BEGIN_PC && cosmetic_skew && !cosmetic_seeded){
+        c->sram[FROG_COSMETIC_ADDR]=cosmetic_skew==1?0x17:0xa7;
+        if(cosmetic_skew==2)c->sram[(FROG_GAME_ADDR+62)&4095]&=~0x10u;
+        cosmetic_seeded=1;
+    }
     if(pc==FROG_BEGIN_PC && round_flow[0] && !seeded){
         c->sram[(FROG_GAME_ADDR+60)&4095]=1;
         c->sram[(FROG_GAME_ADDR+17)&4095]=30;
@@ -128,7 +134,9 @@ int main(int argc,char **argv){
     if(argc!=4)return 2;
     unsigned peer=atoi(argv[2]),quit_after=atoi(getenv("FROG_QUIT_AFTER"));
     unsigned skew=atoi(getenv("FROG_SKEW")),menu_at=0,last_phase=255;
+    unsigned alias_noise=atoi(getenv("FROG_ALIAS_NOISE"));
     round_flow=getenv("FROG_ROUND_FLOW");
+    cosmetic_skew=atoi(getenv("FROG_COSMETIC_SKEW"));
     checkpoints=fopen(argv[3],"w");if(!checkpoints)return 2;
     connect_room();if(!load_uze(argv[1]))return 2;
     memset(&headless_esp,0,sizeof headless_esp);
@@ -159,6 +167,8 @@ int main(int argc,char **argv){
             unsigned x=g[slot*19],target=slot?166:70,t=(frame+peer*17)%90;
             buttons=(x<target-6?CU_CTR_SNES_M_RIGHT:x>target+6?CU_CTR_SNES_M_LEFT:0) |
                     (t<30?CU_CTR_SNES_M_A:0) | (frame%12<4?CU_CTR_SNES_M_B:0);
+            if(alias_noise)buttons=(((frame/3+peer)&1)?CU_CTR_SNES_M_B:CU_CTR_SNES_M_X) |
+                                   ((frame/5)&1?CU_CTR_SNES_M_SELECT:0);
             if(quit_after && frame>=quit_after)buttons=peer==0?CU_CTR_SNES_M_START|CU_CTR_SNES_M_SELECT:0;
             if(!quit_after && g[63]>=6){
                 if(!menu_at)menu_at=frame;
