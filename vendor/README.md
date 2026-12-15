@@ -1,19 +1,15 @@
-# Pinned build dependencies
+# Build dependencies
 
-These source snapshots make the game build from a standalone checkout.
-Original copyright and license notices remain in the source files.
+Required source snapshots are included so Frog Feast builds independently:
 
-- `kernel/`: Uzebox kernel, including Mode 3, SPI RAM, stream music, and the
-  patch-command dispatch fix required by Frog Feast. Snapshot from the local
-  `uzebox-master/kernel` used for this release.
-- `uzenet/`: the custom UzeNet UART v4 minimal AVR client, cancellation helper,
-  and portable framing implementation. Snapshot from `uzenet-master/custom-firmware`.
-  This is the AVR build dependency, not the ESP firmware image.
-- `packrom/`: Packrom with dependency append/padding support and extended UZE
-  metadata, from `uzebox-master/tools/packrom`.
-- `midiconv/`: Uzebox MIDI stream converter and its MIDI library sources, from
-  `uzebox-master/tools/midiconv`; see `midiconv/LICENSE.txt`.
-- `mconvert/`: Uzebox music stream compressor, from `uzebox-master/tools/mconvert`.
+- `kernel/`: Uzebox Mode 3, audio, controller, and SPI RAM code, from
+  `uzebox-master/kernel`, including Frog Feast's required kernel fixes.
+- `uzenet/`: custom UzeNet UART v4 AVR client and cancellation helper, from
+  `uzenet-master/custom-firmware`. ESP firmware is installed separately.
+- `packrom/`: Uzebox Packrom with single-file dependency append/padding support.
+- `midiconv/`: Uzebox MIDI converter and MIDI library; see
+  [midiconv/LICENSE.txt](midiconv/LICENSE.txt).
+- `mconvert/`: Uzebox music stream compressor.
 
-Snapshots were collected for the December 14, 2026 release. Git records their
-exact source contents. Generated binaries live under `build/bin/` and are ignored.
+Original copyright/license notices remain in these sources. The snapshots were
+collected on December 14, 2026; repository history identifies their contents.

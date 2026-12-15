@@ -68,7 +68,6 @@ endif
 LDFLAGS = $(COMMON) $(LTO_FLAGS)
 LDFLAGS += -Wl,-Map=$(GAME).map 
 LDFLAGS += -Wl,-gc-sections
-##LDFLAGS += -Wl,--section-start,.noinit=0x800100 -Wl,--section-start,.data=0x800500
 
 ## Compile options common for all C compilation units.
 CFLAGS = $(COMMON) $(LTO_FLAGS)
@@ -155,39 +154,10 @@ HOST_CC ?= cc
 all: $(RESOURCES) $(TARGET) $(GAME).hex $(GAME).eep $(GAME).lss $(GAME).uze size
 
 	
-## Rebuild graphics resources
-#../data/tileset.inc: ../data/tileset.png ../data/tileset.xml
-#	$(UZEBIN_DIR)/gconvert ../data/tileset.xml
-
 ## Rebuild music resources: MIDI0 -> midiconv stream -> mconvert stream
-.PHONY: music graphics-assets recover-title-midi validate-optimization validate-randomness validate-uzenet validate-mouse ram-profile ram38 ram37 local uzenet
+.PHONY: music graphics-assets local uzenet
 music: $(MUSIC_COMPRESSED)
 graphics-assets: $(OPT_GRAPHICS)
-recover-title-midi:
-	$(PYTHON) ../tools/recover_title_midi.py $(SOUND_DIR)/source/aetitle.midiconv-original.inc $(TITLE_MIDI)
-validate-optimization: $(OPT_GRAPHICS)
-	$(PYTHON) ../tools/validate_optimization.py
-validate-randomness:
-	$(PYTHON) ../tools/validate_randomness.py
-validate-uzenet:
-	$(PYTHON) ../tools/validate_uzenet_pipe.py
-.PHONY: validate-uzenet-uart
-validate-uzenet-uart: $(TARGET)
-	$(PYTHON) ../tools/validate_uzenet_uart.py $(TARGET)
-validate-mouse:
-	$(PYTHON) ../tools/validate_mouse_input.py
-.PHONY: validate-package
-validate-package: $(GAME).uze
-	$(PYTHON) ../tools/validate_package.py
-ram-profile:
-	$(MAKE) clean
-	$(MAKE) RAM_TILE_PROFILE=1
-ram38:
-	$(MAKE) clean
-	$(MAKE) RAM_TILES=38
-ram37:
-	$(MAKE) clean
-	$(MAKE) RAM_TILES=37
 local:
 	$(MAKE) clean
 	$(MAKE) WITH_UZENET=0
@@ -271,11 +241,6 @@ $(TARGET): $(OBJECTS) Makefile
 	$(PYTHON) ../tools/check_rom_size.py $(TARGET)
 	$(PYTHON) ../tools/package_rom.py --packrom $(UZEBIN_DIR)/packrom --hex $(GAME).hex --info $(INFO) --output $@
 
-UNAME := $(shell sh -c 'uname -s 2>/dev/null || echo not')
-#AVRSIZEFLAGS := -A ${TARGET}
-#ifneq (,$(findstring MINGW,$(UNAME)))
-#AVRSIZEFLAGS := -C --mcu=${MCU} ${TARGET}
-#endif
 
 size: ${TARGET}
 	@echo

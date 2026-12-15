@@ -1,0 +1,78 @@
+name: Build and release
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: frog-feast-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: debian:bookworm
+    timeout-minutes: 15
+    steps:
+      - name: Install toolchain
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates git make gcc-avr avr-libc binutils-avr g++ python3
+          test "$(avr-gcc -dumpversion)" = 5.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Build single-file cartridge
+        run: make -C default -j2
+      - name: Verify package
+        run: |
+          python3 -c 'from tools.package_rom import verify; verify("default/FRGFEAST.uze")'
+          sha256sum default/FRGFEAST.uze
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: FRGFEAST
+          path: default/FRGFEAST.uze
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: FRGFEAST
+      - name: Publish latest cartridge
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="build-${GITHUB_RUN_NUMBER}"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            mkdir previous
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern FRGFEAST.uze --dir previous
+            cmp FRGFEAST.uze previous/FRGFEAST.uze
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --latest
+          else
+            cat > release-notes.md <<EOF
+          Built by GitHub Actions from commit ${GITHUB_SHA}.
+
+          Download only FRGFEAST.uze. This single padded cartridge includes its data payload; no separate runtime files are required.
+
+          Online play requires 128 KB SPI RAM, custom UzeNet UART v4 ESP firmware, saved provisioning, and the same ROM on both consoles.
+          EOF
+            gh release create "$tag" FRGFEAST.uze \
+              --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "Frog Feast build ${GITHUB_RUN_NUMBER}" \
+              --notes-file release-notes.md --latest
+          fi
